@@ -15,6 +15,7 @@ import org.jsoup.select.Elements;
 
 import okhttp3.Call;
 import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -22,13 +23,8 @@ import okhttp3.ResponseBody;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLEncoder;
-import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -46,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -53,20 +50,15 @@ import java.util.regex.Pattern;
 public class RutorParser {
     private static final String TAG = "RutorushkaParser";
     private static final String FALLBACK_BASE_URL = Constants.DEFAULT_BASE_URL;
-    private static final int MAX_IPS_PER_MIRROR = 4;
     private static final int TOP_SECTION_LIMIT = 10;
     private static final Object DIRECT_SOURCE_LOCK = new Object();
-    private static final Set<String> UNAVAILABLE_DIRECT_BASE_URLS =
-            Collections.synchronizedSet(new LinkedHashSet<String>());
     private static final ExecutorService PROBE_EXECUTOR =
             Executors.newCachedThreadPool(runnable -> {
                 Thread thread = new Thread(runnable, "rutor-mirror-probe");
                 thread.setDaemon(true);
                 return thread;
             });
-    private static volatile String selectedDirectBaseUrl;
-    private static volatile boolean directSourceResolved;
-    private static volatile int sourceGeneration;
+    private static final AtomicReference<SelectedSource> SELECTED_SOURCE = new AtomicReference<>();
 
     private static final Pattern DETAIL_ID_PATTERN = Pattern.compile("/torrent/(\\d+)");
     private static final Pattern RATING_PATTERN = Pattern.compile(
@@ -212,16 +204,18 @@ public class RutorParser {
         }
 
         IOException lastError = null;
-        String baseUrl = resolveDirectBaseUrl();
-        while (baseUrl != null) {
+        Set<SelectedSource> attempted = new HashSet<>();
+        SelectedSource source;
+        while ((source = resolveSource(attempted)) != null) {
+            String baseUrl = source.baseUrl;
             try {
                 String directUrl = rewriteToDirectBase(detailUrl, baseUrl);
-                Document document = connect(directUrl, baseUrl, Constants.DIRECT_TIMEOUT_MS);
+                Document document = connect(source, directUrl, Constants.DIRECT_TIMEOUT_MS);
                 return parseDetails(document, baseUrl, directUrl);
             } catch (Exception exception) {
                 lastError = asIOException(exception);
-                forgetDirectSource(baseUrl);
-                baseUrl = resolveDirectBaseUrl();
+                attempted.add(source);
+                SELECTED_SOURCE.compareAndSet(source, null);
             }
         }
         throw unavailable(lastError, RutorException.Kind.DETAILS);
@@ -739,24 +733,15 @@ public class RutorParser {
         return encoded.toString();
     }
 
-    static Document connect(String url, String referrer, int timeoutMs) throws IOException {
-        try (Response response = newCall(url, referrer, timeoutMs).execute()) {
+    private static Document connect(SelectedSource source, String url, int timeoutMs)
+            throws IOException {
+        try (Response response = source.newCall(NetworkClient.getInstance().appContext(),
+                mirrorRequest(url, source.baseUrl), timeoutMs).execute()) {
             return parseDocument(response);
         }
     }
 
-    private static Call newCall(String url, String referrer, int timeoutMs) {
-        return newCall(url, referrer, timeoutMs, null, null);
-    }
-
-    private static Call newCall(String url, String referrer, int timeoutMs,
-                                String pinnedHost, InetAddress address) {
-        return newCall(RutorRequestFactory.get(), url, referrer, timeoutMs,
-                pinnedHost, address);
-    }
-
-    private static Call newCall(RutorRequestExecutor executor, String url, String referrer,
-                                int timeoutMs, String pinnedHost, InetAddress address) {
+    private static Request mirrorRequest(String url, String referrer) {
         Request.Builder request = new Request.Builder()
                 .url(url)
                 .header("User-Agent", Constants.USER_AGENT)
@@ -765,7 +750,7 @@ public class RutorParser {
         if (referer != null) {
             request.header("Referer", referer);
         }
-        return executor.newCall(request.build(), timeoutMs, pinnedHost, address);
+        return request.build();
     }
 
     private static Document parseDocument(Response response) throws IOException {
@@ -787,16 +772,18 @@ public class RutorParser {
     private List<TorrentItem> loadList(String path, RutorException.Kind errorKind)
             throws IOException {
         IOException lastError = null;
-        String baseUrl = resolveDirectBaseUrl();
-        while (baseUrl != null) {
+        Set<SelectedSource> attempted = new HashSet<>();
+        SelectedSource source;
+        while ((source = resolveSource(attempted)) != null) {
+            String baseUrl = source.baseUrl;
             try {
-                Document document = connect(baseUrl + path, baseUrl,
+                Document document = connect(source, baseUrl + path,
                         Constants.DIRECT_TIMEOUT_MS);
                 return parseList(document, baseUrl);
             } catch (Exception exception) {
                 lastError = asIOException(exception);
-                forgetDirectSource(baseUrl);
-                baseUrl = resolveDirectBaseUrl();
+                attempted.add(source);
+                SELECTED_SOURCE.compareAndSet(source, null);
             }
         }
         throw unavailable(lastError, errorKind);
@@ -804,10 +791,12 @@ public class RutorParser {
 
     private List<TopSection> loadTopSections() throws IOException {
         IOException lastError = null;
-        String baseUrl = resolveDirectBaseUrl();
-        while (baseUrl != null) {
+        Set<SelectedSource> attempted = new HashSet<>();
+        SelectedSource source;
+        while ((source = resolveSource(attempted)) != null) {
+            String baseUrl = source.baseUrl;
             try {
-                Document document = connect(baseUrl + "/top", baseUrl,
+                Document document = connect(source, baseUrl + "/top",
                         Constants.DIRECT_TIMEOUT_MS);
                 List<TopSection> sections = parseTopSections(document, baseUrl);
                 if (sections.isEmpty()) {
@@ -817,145 +806,73 @@ public class RutorParser {
                 return sections;
             } catch (Exception exception) {
                 lastError = asIOException(exception);
-                forgetDirectSource(baseUrl);
-                baseUrl = resolveDirectBaseUrl();
+                attempted.add(source);
+                SELECTED_SOURCE.compareAndSet(source, null);
             }
         }
         throw unavailable(lastError, RutorException.Kind.LOAD_LIST);
     }
 
-    /** Non-blocking: in-flight probes see the generation change and do not commit stale state. */
+    /** Drops the previous configuration's selection without waiting for its probes. */
     public static void resetSourceSelection() {
-        sourceGeneration++;
-        selectedDirectBaseUrl = null;
-        directSourceResolved = false;
-        UNAVAILABLE_DIRECT_BASE_URLS.clear();
+        SELECTED_SOURCE.set(null);
     }
 
-    private static String resolveDirectBaseUrl() {
+    private static SelectedSource resolveSource(Set<SelectedSource> attempted) {
+        NetworkClient client = NetworkClient.getInstance();
         synchronized (DIRECT_SOURCE_LOCK) {
-            if (directSourceResolved) {
-                if (selectedDirectBaseUrl != null) {
-                    return selectedDirectBaseUrl;
+            while (!Thread.currentThread().isInterrupted()) {
+                NetworkClient.MirrorNetwork network = client.mirrorNetwork();
+                SelectedSource cached = SELECTED_SOURCE.get();
+                if (cached != null && cached.client == network.client && !attempted.contains(cached)) {
+                    return cached;
                 }
-                // A previous all-host failure must not disable the app for the rest of the process.
-                UNAVAILABLE_DIRECT_BASE_URLS.clear();
-                directSourceResolved = false;
-            }
-            selectedDirectBaseUrl = null;
-            int generation = sourceGeneration;
-            NetworkClient networkClient = NetworkClient.getInstance();
-            List<String> bases = NetworkSettings.directBases(networkClient.appContext());
-            List<String> candidates = new ArrayList<String>();
-            for (String baseUrl : orderedDirectBases(networkClient.currentConfig(), bases)) {
-                if (!UNAVAILABLE_DIRECT_BASE_URLS.contains(baseUrl)) {
-                    candidates.add(baseUrl);
-                }
-            }
-            String resolved = null;
-            InetAddress chosenAddress = null;
-            if (networkClient.currentConfig().proxyType == NetworkSettings.ProxyType.OFF) {
-                // No proxy: the automatic matrix probe decides everything.
-                MirrorProber.Choice choice = new MirrorProber(networkClient).probe();
-                if (choice != null) {
-                    resolved = choice.baseUrl;
-                    chosenAddress = choice.address;
-                    if ("kvn_tls".equals(choice.stage)) {
-                        RutorRequestFactory.get().promoteToFallback();
+                SelectedSource selected = probeSource(client, network, attempted);
+                // Check and publish under the same monitor that replaces the client.
+                synchronized (client) {
+                    if (network.client != client.getCurrentClient()) {
+                        continue;
                     }
-                }
-            } else {
-                // With a proxy the user controls the route: just walk the mirrors,
-                // HTTPS first, then HTTP.
-                MirrorTarget selectedTarget =
-                        probeCandidates(mirrorTargets(candidates), RutorRequestFactory.get());
-                if (selectedTarget != null) {
-                    resolved = selectedTarget.baseUrl;
-                    chosenAddress = selectedTarget.address;
-                }
-            }
-            if (resolved != null) {
-                UNAVAILABLE_DIRECT_BASE_URLS.remove(resolved);
-                Log.i(TAG, "Selected public Rutor source: " + resolved
-                        + (chosenAddress == null ? ""
-                        : " [" + chosenAddress.getHostAddress() + "]"));
-            }
-            if (generation == sourceGeneration) {
-                selectedDirectBaseUrl = resolved;
-                directSourceResolved = true;
-                if (chosenAddress != null) {
-                    String host = hostOfBaseUrl(resolved);
-                    if (host != null) {
-                        networkClient.pinAddress(host, chosenAddress);
+                    if (selected != null && !Thread.currentThread().isInterrupted()) {
+                        SELECTED_SOURCE.set(selected);
+                        Log.i(TAG, "Selected public Rutor source: "
+                                + (selected.route == null ? selected.baseUrl : selected.route));
+                        return selected;
                     }
+                    return null;
                 }
             }
-            return resolved;
-        }
-    }
-
-    /**
-     * Expands each mirror into its DNS addresses so a working IP is chosen, not just a host.
-     * A proxy performs DNS itself, so per-IP probing is skipped when a proxy is active.
-     */
-    private static List<MirrorTarget> mirrorTargets(List<String> candidates) {
-        List<MirrorTarget> targets = new ArrayList<MirrorTarget>();
-        boolean proxyActive = NetworkClient.getInstance().currentConfig().proxyType
-                != NetworkSettings.ProxyType.OFF;
-        for (int index = 0; index < candidates.size(); index++) {
-            String baseUrl = candidates.get(index);
-            List<InetAddress> addresses = proxyActive
-                    ? Collections.<InetAddress>emptyList() : addressesFor(baseUrl);
-            if (addresses.isEmpty()) {
-                targets.add(new MirrorTarget(baseUrl, null));
-            } else {
-                for (InetAddress address : addresses) {
-                    targets.add(new MirrorTarget(baseUrl, address));
-                }
-            }
-        }
-        return targets;
-    }
-
-    private static List<InetAddress> addressesFor(String baseUrl) {
-        List<InetAddress> result = new ArrayList<InetAddress>();
-        String host = hostOfBaseUrl(baseUrl);
-        if (host == null) {
-            return result;
-        }
-        try {
-            List<InetAddress> ipv4 = new ArrayList<InetAddress>();
-            List<InetAddress> other = new ArrayList<InetAddress>();
-            for (InetAddress address : NetworkClient.getInstance().resolveHost(host)) {
-                (address instanceof Inet4Address ? ipv4 : other).add(address);
-            }
-            ipv4.addAll(other);
-            for (InetAddress address : ipv4) {
-                result.add(address);
-                if (result.size() >= MAX_IPS_PER_MIRROR) {
-                    break;
-                }
-            }
-        } catch (UnknownHostException ignored) {
-            // A normal, delegate-resolved probe is still attempted.
-        }
-        return result;
-    }
-
-    private static String hostOfBaseUrl(String baseUrl) {
-        try {
-            return new URI(baseUrl).getHost();
-        } catch (URISyntaxException exception) {
             return null;
         }
     }
 
-    /**
-     * Probes all mirror/IP targets in parallel and returns the highest-priority success.
-     * The overall wait is bounded by the per-probe timeout plus a small backstop.
-     */
-    private static MirrorTarget probeCandidates(List<MirrorTarget> targets,
-                                                RutorRequestExecutor executor) {
+    private static SelectedSource probeSource(NetworkClient client,
+                                               NetworkClient.MirrorNetwork network,
+                                               Set<SelectedSource> attempted) {
+        if (network.config.proxyType == NetworkSettings.ProxyType.OFF) {
+            Set<MirrorProber.Choice> excluded = new HashSet<>();
+            for (SelectedSource failed : attempted) {
+                if (failed.client == network.client && failed.route != null) {
+                    excluded.add(failed.route);
+                }
+            }
+            MirrorProber.Choice choice = new MirrorProber(network, client.appContext(), null)
+                    .probe(excluded);
+            return choice == null ? null : new SelectedSource(network.client, choice.baseUrl, choice);
+        }
+        List<String> bases = NetworkSettings.directBases(client.appContext());
+        List<String> candidates = new ArrayList<>();
+        for (String baseUrl : orderedDirectBases(network.config, bases)) {
+            if (!attempted.contains(new SelectedSource(network.client, baseUrl, null))) {
+                candidates.add(baseUrl);
+            }
+        }
+        String selected = probeCandidates(candidates, network.client);
+        return selected == null ? null : new SelectedSource(network.client, selected, null);
+    }
+
+    /** Probes the configured proxy by mirror name, keeping the existing mirror priority. */
+    private static String probeCandidates(List<String> targets, OkHttpClient client) {
         int size = targets.size();
         if (size == 0) {
             return null;
@@ -965,7 +882,7 @@ public class RutorParser {
         List<MirrorProbe> probes = new ArrayList<MirrorProbe>(size);
         Boolean[] results = new Boolean[size];
         for (int index = 0; index < size; index++) {
-            MirrorProbe probe = new MirrorProbe(targets.get(index), index, executor);
+            MirrorProbe probe = new MirrorProbe(targets.get(index), index, client);
             probes.add(probe);
             completion.submit(probe);
         }
@@ -999,18 +916,6 @@ public class RutorParser {
             for (MirrorProbe probe : probes) {
                 probe.cancel();
             }
-            Set<String> successfulBases = new HashSet<String>();
-            for (int index = 0; index < size; index++) {
-                if (Boolean.TRUE.equals(results[index])) {
-                    successfulBases.add(targets.get(index).baseUrl);
-                }
-            }
-            for (int index = 0; index < size; index++) {
-                if (Boolean.FALSE.equals(results[index])
-                        && !successfulBases.contains(targets.get(index).baseUrl)) {
-                    UNAVAILABLE_DIRECT_BASE_URLS.add(targets.get(index).baseUrl);
-                }
-            }
         }
         int chosen = selected >= 0 ? selected : firstAnySuccess(results);
         return chosen >= 0 ? targets.get(chosen) : null;
@@ -1037,14 +942,39 @@ public class RutorParser {
         return -1;
     }
 
-    /** One mirror base URL paired with a specific DNS address to probe. */
-    private static final class MirrorTarget {
-        final String baseUrl;
-        final InetAddress address;
+    /** A mirror and the client configuration under which it was selected. */
+    static final class SelectedSource {
+        private final OkHttpClient client;
+        private final String baseUrl;
+        private final MirrorProber.Choice route;
 
-        MirrorTarget(String baseUrl, InetAddress address) {
+        SelectedSource(OkHttpClient client, String baseUrl, MirrorProber.Choice route) {
+            this.client = client;
             this.baseUrl = baseUrl;
-            this.address = address;
+            this.route = route;
+        }
+
+        Call newCall(android.content.Context context, Request request, int timeoutMs) {
+            if (route == null) {
+                return NetworkClient.newCall(client, request, timeoutMs, null, null);
+            }
+            return NetworkClient.newMirrorCall(client, context, request, timeoutMs, route.address,
+                    MirrorProber.KVN_TLS.equals(route.stage));
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof SelectedSource)) {
+                return false;
+            }
+            SelectedSource source = (SelectedSource) other;
+            return client == source.client && baseUrl.equals(source.baseUrl)
+                    && Objects.equals(route, source.route);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(client, baseUrl, route);
         }
     }
 
@@ -1059,16 +989,16 @@ public class RutorParser {
     }
 
     private static final class MirrorProbe implements Callable<ProbeResult> {
-        private final MirrorTarget target;
+        private final String baseUrl;
         private final int index;
-        private final RutorRequestExecutor executor;
+        private final OkHttpClient client;
         private volatile Call call;
         private volatile boolean cancelled;
 
-        MirrorProbe(MirrorTarget target, int index, RutorRequestExecutor executor) {
-            this.target = target;
+        MirrorProbe(String baseUrl, int index, OkHttpClient client) {
+            this.baseUrl = baseUrl;
             this.index = index;
-            this.executor = executor;
+            this.client = client;
         }
 
         @Override
@@ -1076,10 +1006,14 @@ public class RutorParser {
             if (cancelled) {
                 return new ProbeResult(index, false);
             }
-            String probeUrl = browseProbeUrl(target.baseUrl);
-            Call current = newCall(executor, probeUrl, target.baseUrl,
-                    Constants.PROBE_TIMEOUT_MS, hostOfBaseUrl(target.baseUrl), target.address);
+            String probeUrl = browseProbeUrl(baseUrl);
+            Call current = NetworkClient.newCall(client, mirrorRequest(probeUrl, baseUrl),
+                    Constants.PROBE_TIMEOUT_MS, null, null);
             call = current;
+            if (cancelled) {
+                current.cancel();
+                return new ProbeResult(index, false);
+            }
             try (Response response = current.execute()) {
                 Document document = parseDocument(response);
                 boolean available = isRutorCatalogDocument(document);
@@ -1128,18 +1062,8 @@ public class RutorParser {
 
     /** Non-blocking snapshot for UI and storage code; falls back until a probe completes. */
     public static String getSelectedBaseUrl() {
-        String selected = selectedDirectBaseUrl;
-        return selected != null ? selected : FALLBACK_BASE_URL;
-    }
-
-    private static void forgetDirectSource(String failedBaseUrl) {
-        synchronized (DIRECT_SOURCE_LOCK) {
-            if (failedBaseUrl.equals(selectedDirectBaseUrl)) {
-                UNAVAILABLE_DIRECT_BASE_URLS.add(failedBaseUrl);
-                selectedDirectBaseUrl = null;
-                directSourceResolved = false;
-            }
-        }
+        SelectedSource selected = SELECTED_SOURCE.get();
+        return selected != null ? selected.baseUrl : FALLBACK_BASE_URL;
     }
 
     private static TorrentItem parseTorrentRow(Element row, Document document,

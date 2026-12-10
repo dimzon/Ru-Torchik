@@ -14,7 +14,6 @@ import com.github.dimzon.rutorushka.tv.BuildConfig;
 import com.github.dimzon.rutorushka.tv.R;
 import com.github.dimzon.rutorushka.tv.data.CrashReporter;
 import com.github.dimzon.rutorushka.tv.data.DiagnosticLog;
-import com.github.dimzon.rutorushka.tv.data.MirrorProber;
 import com.github.dimzon.rutorushka.tv.data.NetworkClient;
 import com.github.dimzon.rutorushka.tv.data.NetworkSettings;
 import com.github.dimzon.rutorushka.tv.databinding.DialogSettingsBinding;
@@ -202,9 +201,7 @@ final class NetworkSettingsUi {
         }
         final DiagnosticLog log = new DiagnosticLog(context,
                 context.getString(R.string.network_diagnostics_log_title));
-        log.line(candidate.proxyType == NetworkSettings.ProxyType.OFF
-                ? "source: automatic mirror probe with the applied network client"
-                : "source: candidate settings (not applied yet)");
+        log.line("source: candidate settings (not applied yet)");
         lastLog = null;
         lastSuccess = false;
         lastVerdict = "";
@@ -215,12 +212,7 @@ final class NetworkSettingsUi {
         EXECUTOR.execute(() -> {
             List<NetworkClient.DiagnosticResult> results;
             try {
-                if (candidate.proxyType == NetworkSettings.ProxyType.OFF) {
-                    results = autoProbeResult(context, log);
-                } else {
-                    results = NetworkClient.getInstance(context)
-                            .diagnose(candidate, log::line);
-                }
+                results = NetworkClient.getInstance(context).diagnose(candidate, log::line);
             } catch (Throwable throwable) {
                 log.throwable("diagnostics crashed", throwable);
                 results = java.util.Collections.singletonList(
@@ -279,32 +271,6 @@ final class NetworkSettingsUi {
                     .append(" — ").append(result.detail);
         }
         return status.toString();
-    }
-
-    private static List<NetworkClient.DiagnosticResult> autoProbeResult(Context context,
-                                                                       DiagnosticLog log) {
-        log.line("automatic mirror probe: proxy is off");
-        NetworkClient client = NetworkClient.getInstance(context);
-        com.github.dimzon.rutorushka.tv.data.RutorParser.resetSourceSelection();
-        try {
-            MirrorProber.Choice choice = new MirrorProber(client, log::line).probe();
-            String label = context.getString(R.string.network_diagnostics_result);
-            if (choice == null) {
-                log.line("automatic mirror probe: no working mirror");
-                return java.util.Collections.singletonList(
-                        new NetworkClient.DiagnosticResult(label, false,
-                                context.getString(R.string.network_no_mirror)));
-            }
-            log.line("automatic mirror probe: " + choice);
-            return java.util.Collections.singletonList(
-                    new NetworkClient.DiagnosticResult(label, true, choice.toString()));
-        } catch (Throwable throwable) {
-            log.throwable("automatic mirror probe failed", throwable);
-            return java.util.Collections.singletonList(
-                    new NetworkClient.DiagnosticResult(
-                            context.getString(R.string.network_diagnostics_result),
-                            false, throwable.getClass().getSimpleName()));
-        }
     }
 
     private static void requestReportSend(MainFragment fragment, DialogSettingsBinding binding) {

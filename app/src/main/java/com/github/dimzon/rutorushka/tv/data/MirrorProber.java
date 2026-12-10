@@ -1,5 +1,6 @@
 package com.github.dimzon.rutorushka.tv.data;
 
+import android.content.Context;
 import android.util.Log;
 
 import com.github.dimzon.rutorushka.tv.kvn.DohResolver;
@@ -7,56 +8,53 @@ import com.github.dimzon.rutorushka.tv.kvn.DohResolver;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 
+import java.io.EOFException;
 import java.io.IOException;
-import java.net.Inet4Address;
+import java.io.InterruptedIOException;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
+import java.net.SocketException;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.CertificateException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLPeerUnverifiedException;
+
 import okhttp3.Call;
+import okhttp3.Dns;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
-/**
- * Automatic mirror discovery: tries the direct TLS path, then the KVN fallback,
- * then plain HTTP as a last resort. All knobs live in ProbeConfig on the
- * classpath. The winning pair is cached; the optional diagnostic listener
- * receives the SNI/IP probe journal used by the settings diagnostics screen.
- *
- * <p>Two things here are intentional and must not be "simplified":</p>
- * <ul>
- *   <li>The address pool is shared by every SNI and every HTTP host. An
- *   http-only mirror such as 6tor.org is still probed over TLS against a
- *   sibling mirror's address. The network sees the http-only name in the SNI
- *   while the shared server answers with a rutor certificate, which
- *   MirrorTrustManager accepts. This is what gets through networks that filter
- *   TLS by SNI.</li>
- *   <li>The stages run in parallel and the winner is picked by stage order,
- *   so the HTTP fallback is always in flight even when every TLS handshake
- *   hangs until its timeout.</li>
- * </ul>
- */
+/** Streams addresses from discovery into the mirror probes for one network configuration. */
 public final class MirrorProber {
-
     private static final String TAG = "RutorMirrors";
     private static final String PROBE_PATH = "/browse/0/1/0/2";
+    private static final int RESOLVER_THREADS = 4;
 
-    private final NetworkClient client;
-    private final ProbeConfig config;
-    private final ExecutorService executor;
+    static final String DIRECT_TLS = "direct_tls";
+    static final String KVN_TLS = "kvn_tls";
+    static final String PLAIN_HTTP = "plain_http";
+
+    private final NetworkClient.MirrorNetwork network;
+    private final Context context;
+    private final ProbeConfig config = ProbeConfig.get();
     private final NetworkClient.DiagnosticListener listener;
 
     public MirrorProber(NetworkClient client) {
@@ -64,24 +62,17 @@ public final class MirrorProber {
     }
 
     public MirrorProber(NetworkClient client, NetworkClient.DiagnosticListener listener) {
-        this.client = client;
-        this.config = ProbeConfig.get();
+        this(client.mirrorNetwork(), client.appContext(), listener);
+    }
+
+    MirrorProber(NetworkClient.MirrorNetwork network, Context context,
+                 NetworkClient.DiagnosticListener listener) {
+        this.network = network;
+        this.context = context;
         this.listener = listener;
-        this.executor = Executors.newFixedThreadPool(Math.max(2, config.parallel()),
-                runnable -> {
-                    Thread thread = new Thread(runnable, "rutor-mirror-probe");
-                    thread.setDaemon(true);
-                    return thread;
-                });
     }
 
-    private void log(String message) {
-        if (listener != null) {
-            listener.onDiagnosticLog(message);
-        }
-    }
-
-    /** Result of one successful probe. */
+    /** The protocol, hostname and address that returned a catalog. */
     public static final class Choice {
         public final String baseUrl;
         public final InetAddress address;
@@ -96,472 +87,579 @@ public final class MirrorProber {
         }
 
         @Override
-        public String toString() {
-            return stage + " " + baseUrl
-                    + (address == null ? "" : " [" + addressText(address) + "]");
-        }
-    }
-
-    /**
-     * Returns the first working mirror, or null when all stages failed. The
-     * caller must run this off the UI thread.
-     *
-     * All stages are probed in parallel over the same address pool. The winner
-     * is chosen by stage order: a direct TLS success wins over KVN, and KVN
-     * wins over plain HTTP. A higher-priority stage is only considered
-     * exhausted once every one of its probes has completed without success,
-     * so the HTTP fallback is always in flight from the start.
-     */
-    public Choice probe() {
-        long deadline = System.nanoTime()
-                + TimeUnit.MILLISECONDS.toNanos(config.totalDeadlineMs());
-        List<InetAddress> ips = buildIpPool();
-        log("mirror address pool: " + ips.size() + " " + addressList(ips));
-        log("strategy priority: " + config.order() + ", deadline "
-                + config.totalDeadlineMs() + " ms, probe timeout "
-                + config.probeTimeoutMs() + " ms");
-        if (ips.isEmpty()) {
-            log("mirror address pool is empty");
-            return null;
-        }
-        List<Stage> stages = new ArrayList<Stage>();
-        for (String name : config.order()) {
-            Stage stage = new Stage(name);
-            List<Callable<Choice>> stageProbes = probesFor(name, ips, stage);
-            if (!stageProbes.isEmpty()) {
-                stage.probes = stageProbes;
-                stage.pending = stageProbes.size();
-                stages.add(stage);
-                log("stage " + name + ": " + stageProbes.size() + " probes");
+        public boolean equals(Object other) {
+            if (!(other instanceof Choice)) {
+                return false;
             }
-        }
-        if (stages.isEmpty()) {
-            log("no mirror probes configured");
-            return null;
-        }
-        try {
-            ExecutorCompletionService<StageChoice> completion =
-                    new ExecutorCompletionService<StageChoice>(executor);
-            int submitted = 0;
-            int longest = 0;
-            for (Stage stage : stages) {
-                submitted += stage.probes.size();
-                longest = Math.max(longest, stage.probes.size());
-            }
-            // Interleave the stages so every stage is in flight from the start.
-            for (int index = 0; index < longest; index++) {
-                for (Stage stage : stages) {
-                    if (index < stage.probes.size()) {
-                        completion.submit(new StageProbe(stage, stage.probes.get(index)));
-                    }
-                }
-            }
-            int completed = 0;
-            while (completed < submitted) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
-                    log("mirror probe deadline reached");
-                    break;
-                }
-                try {
-                    Future<StageChoice> future =
-                            completion.poll(remaining, TimeUnit.NANOSECONDS);
-                    if (future == null) {
-                        log("mirror probe deadline reached");
-                        break;
-                    }
-                    completed++;
-                    StageChoice result = future.get();
-                    if (result != null) {
-                        result.stage.pending--;
-                        if (result.choice != null && result.stage.choice == null) {
-                            result.stage.choice = result.choice;
-                        }
-                    }
-                } catch (InterruptedException exception) {
-                    Thread.currentThread().interrupt();
-                    break;
-                } catch (Exception exception) {
-                    Log.w(TAG, "Probe task failed: " + exception);
-                    log("probe task failed: " + exception.getClass().getSimpleName()
-                            + (exception.getMessage() == null ? "" : ": " + exception.getMessage()));
-                }
-                Choice selected = selectByPriority(stages);
-                if (selected != null) {
-                    Log.i(TAG, "Selected " + selected);
-                    log("selected " + selected.stage + ": " + selected.baseUrl
-                            + (selected.address == null ? ""
-                            : " [" + addressText(selected.address) + "]"));
-                    logStageSummary(stages);
-                    return selected;
-                }
-            }
-        } finally {
-            executor.shutdownNow();
-            if (listener != null) {
-                try {
-                    // Interrupted probes usually finish within a few hundred milliseconds;
-                    // waiting briefly lets the diagnostics journal record their final outcomes.
-                    executor.awaitTermination(1, TimeUnit.SECONDS);
-                } catch (InterruptedException exception) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-        }
-        Choice fallback = firstCompletedChoice(stages);
-        if (fallback != null) {
-            Log.i(TAG, "Selected " + fallback);
-            log("selected after deadline " + fallback.stage + ": " + fallback.baseUrl
-                    + (fallback.address == null ? ""
-                    : " [" + addressText(fallback.address) + "]"));
-        } else {
-            log("no working strategy found");
-        }
-        logStageSummary(stages);
-        return fallback;
-    }
-
-    /** Explains every strategy: winner, exhausted failure reasons, or abandoned probes. */
-    private void logStageSummary(List<Stage> stages) {
-        log("strategy summary:");
-        for (Stage stage : stages) {
-            if (stage.choice != null) {
-                log("  " + stage.name + ": OK " + stage.choice.baseUrl
-                        + (stage.choice.address == null ? ""
-                        : " [" + addressText(stage.choice.address) + "]")
-                        + "; " + stage.completed() + "/" + stage.probes.size()
-                        + " probes completed; failures: " + stage.failureSummary());
-                continue;
-            }
-            if (stage.pending > 0) {
-                log("  " + stage.name + ": INCOMPLETE (" + stage.completed() + "/"
-                        + stage.probes.size() + " completed, " + stage.pending
-                        + " abandoned); failures: " + stage.failureSummary());
-            } else {
-                log("  " + stage.name + ": FAIL (" + stage.completed() + "/"
-                        + stage.probes.size() + " completed); failures: "
-                        + stage.failureSummary());
-            }
-        }
-    }
-
-    /** Builds the probes of one stage over the whole shared address pool. */
-    private List<Callable<Choice>> probesFor(String stageName, List<InetAddress> ips,
-                                             Stage stage) {
-        List<Callable<Choice>> result = new ArrayList<Callable<Choice>>();
-        if ("plain_http".equals(stageName)) {
-            for (String host : config.httpHosts()) {
-                for (InetAddress ip : ips) {
-                    result.add(new HttpProbe(host, ip, stage));
-                }
-            }
-        } else if ("direct_tls".equals(stageName) || "kvn_tls".equals(stageName)) {
-            boolean kvn = "kvn_tls".equals(stageName);
-            // Keep http-only mirrors in this list and keep using the shared
-            // pool: https://6tor.org sent to a rutor.info address changes the
-            // SNI while the response still carries a rutor certificate. That
-            // mismatch is the whole point; do not probe each SNI only against
-            // its own resolved addresses.
-            for (String sni : config.sni()) {
-                for (InetAddress ip : ips) {
-                    result.add(new TlsProbe(sni, ip, kvn, stage));
-                }
-            }
-        }
-        return result;
-    }
-
-    /** Highest-priority success, or null while a higher-priority stage may still win. */
-    private static Choice selectByPriority(List<Stage> stages) {
-        for (Stage stage : stages) {
-            if (stage.choice != null) {
-                return stage.choice;
-            }
-            if (stage.pending > 0) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    /** Deadline fallback: the best already-known success, pending probes are cut off. */
-    private static Choice firstCompletedChoice(List<Stage> stages) {
-        for (Stage stage : stages) {
-            if (stage.choice != null) {
-                return stage.choice;
-            }
-        }
-        return null;
-    }
-
-    /** One stage and its outstanding probes. */
-    private static final class Stage {
-        private final String name;
-        private List<Callable<Choice>> probes;
-        private int pending;
-        private Choice choice;
-        private int successes;
-        private final Map<String, Integer> failures = new LinkedHashMap<String, Integer>();
-
-        Stage(String name) {
-            this.name = name;
-        }
-
-        synchronized void recordSuccess() {
-            successes++;
-        }
-
-        synchronized void recordFailure(String reason) {
-            Integer count = failures.get(reason);
-            failures.put(reason, count == null ? 1 : count + 1);
-        }
-
-        synchronized int completed() {
-            int failed = 0;
-            for (int count : failures.values()) {
-                failed += count;
-            }
-            return successes + failed;
-        }
-
-        synchronized String failureSummary() {
-            if (failures.isEmpty()) {
-                return "none";
-            }
-            StringBuilder result = new StringBuilder();
-            for (Map.Entry<String, Integer> entry : failures.entrySet()) {
-                if (result.length() > 0) {
-                    result.append(", ");
-                }
-                result.append(entry.getKey()).append('=').append(entry.getValue());
-            }
-            return result.toString();
-        }
-    }
-
-    private static final class StageChoice {
-        private final Stage stage;
-        private final Choice choice;
-
-        StageChoice(Stage stage, Choice choice) {
-            this.stage = stage;
-            this.choice = choice;
-        }
-    }
-
-    private static final class StageProbe implements Callable<StageChoice> {
-        private final Stage stage;
-        private final Callable<Choice> delegate;
-
-        StageProbe(Stage stage, Callable<Choice> delegate) {
-            this.stage = stage;
-            this.delegate = delegate;
+            Choice choice = (Choice) other;
+            return baseUrl.equals(choice.baseUrl) && stage.equals(choice.stage)
+                    && host.equals(choice.host) && Objects.equals(address, choice.address);
         }
 
         @Override
-        public StageChoice call() {
-            try {
-                return new StageChoice(stage, delegate.call());
-            } catch (Exception exception) {
-                Log.w(TAG, "Probe task failed: " + exception);
-                stage.recordFailure("probe crash: "
-                        + exception.getClass().getSimpleName());
-                return new StageChoice(stage, null);
-            }
+        public int hashCode() {
+            return Objects.hash(baseUrl, stage, host, address);
+        }
+
+        @Override
+        public String toString() {
+            return stage + " " + baseUrl + " [" + address.getHostAddress() + "]";
         }
     }
 
-    /**
-     * One shared pool on purpose: every SNI and every HTTP host is tried
-     * against every address, including addresses resolved for sibling mirrors.
-     * A per-host split looks cleaner but silently disables the cross-name TLS
-     * probe described in the class comment.
-     */
-    private List<InetAddress> buildIpPool() {
-        Set<InetAddress> unique = new LinkedHashSet<InetAddress>();
-        if (config.useJsonIps()) {
-            List<InetAddress> known = new ArrayList<InetAddress>(KnownIps.mirrorAddresses());
-            unique.addAll(known);
-            log("pool json: " + known.size() + " " + addressList(known));
-        }
-        if (config.useDnsIps()) {
-            for (String sni : config.sni()) {
-                addResolved(unique, sni);
+    public Choice probe() {
+        return probe(Collections.emptySet());
+    }
+
+    Choice probe(Set<Choice> excluded) {
+        List<InetAddress> seed = config.useJsonIps()
+                ? KnownIps.mirrorAddresses() : Collections.emptyList();
+        return new Run(config, config.totalDeadlineMs(), seed, addressSources(),
+                this::newProbeCall, excluded, listener).probe();
+    }
+
+    private Call newProbeCall(Choice choice, int timeoutMs, Runnable onStart) {
+        Request request = new Request.Builder().url(choice.baseUrl + PROBE_PATH).get().build();
+        return NetworkClient.newMirrorCall(network.client, context, request, timeoutMs,
+                choice.address, KVN_TLS.equals(choice.stage), onStart);
+    }
+
+    private List<AddressSource> addressSources() {
+        Set<String> hosts = new LinkedHashSet<>(config.sni());
+        hosts.addAll(config.httpHosts());
+        Dns dns = config.useDnsIps() ? network.discoveryDns() : null;
+        DohResolver doh = config.useDohIps() ? new DohResolver(context) : null;
+        List<AddressSource> sources = new ArrayList<>();
+        // Interleave the sources so DNS and DoH each get a slot in the first wave.
+        for (String host : hosts) {
+            if (dns != null) {
+                sources.add(new AddressSource("dns " + host, calls -> dns.lookup(host)));
             }
-        }
-        if (config.useDohIps()) {
-            DohResolver resolver = new DohResolver(client.appContext());
-            for (String sni : config.sni()) {
-                try {
-                    List<InetAddress> resolved = resolver.resolve(sni);
-                    unique.addAll(resolved);
-                    log("pool doh " + sni + " -> " + addressList(resolved));
-                } catch (Exception exception) {
-                    log("pool doh " + sni + " -> failed: "
-                            + exception.getClass().getSimpleName());
+            if (doh != null) {
+                for (String server : DohResolver.servers()) {
+                    sources.add(new AddressSource("doh " + host + " via " + server, calls -> {
+                        Call call = doh.newQuery(server, host);
+                        call.timeout().timeout(config.probeTimeoutMs(), TimeUnit.MILLISECONDS);
+                        return calls.resolveDoh(call);
+                    }));
                 }
             }
         }
-        List<InetAddress> ipv4 = new ArrayList<InetAddress>();
-        List<InetAddress> other = new ArrayList<InetAddress>();
-        for (InetAddress address : unique) {
-            (address instanceof Inet4Address ? ipv4 : other).add(address);
-        }
-        ipv4.addAll(other);
-        return Collections.unmodifiableList(ipv4);
+        return sources;
     }
 
-    private void addResolved(Set<InetAddress> pool, String host) {
+    interface ProbeCalls {
+        Call newCall(Choice choice, int timeoutMs, Runnable onStart);
+    }
+
+    interface Lookup {
+        List<InetAddress> resolve(ActiveCalls calls) throws IOException;
+    }
+
+    static final class AddressSource {
+        final String label;
+        final Lookup lookup;
+
+        AddressSource(String label, Lookup lookup) {
+            this.label = label;
+            this.lookup = lookup;
+        }
+    }
+
+    /** Tracks calls until the response body has been consumed. */
+    static final class ActiveCalls {
+        private final Set<Call> calls = new HashSet<>();
+        private boolean closed;
+
+        synchronized boolean register(Call call) {
+            if (closed) {
+                call.cancel();
+                return false;
+            }
+            calls.add(call);
+            return true;
+        }
+
+        synchronized void remove(Call call) {
+            calls.remove(call);
+        }
+
+        List<InetAddress> resolveDoh(Call call) throws IOException {
+            if (!register(call)) {
+                return Collections.emptyList();
+            }
+            try (Response response = call.execute()) {
+                return DohResolver.readAnswer(response);
+            } finally {
+                remove(call);
+            }
+        }
+
+        void cancel() {
+            List<Call> active;
+            synchronized (this) {
+                closed = true;
+                active = new ArrayList<>(calls);
+                calls.clear();
+            }
+            for (Call call : active) {
+                call.cancel();
+            }
+        }
+    }
+
+    /** The caller owns the queues, counters and journal. Workers post one event per outcome. */
+    static final class Run {
+        private final ProbeConfig config;
+        private final int deadlineMs;
+        private final List<InetAddress> seed;
+        private final List<AddressSource> sources;
+        private final ProbeCalls probeCalls;
+        private final Set<Choice> excluded;
+        private final NetworkClient.DiagnosticListener listener;
+        private final ExecutorService probes;
+        private final ExecutorService resolvers;
+        private final ActiveCalls calls = new ActiveCalls();
+        private final BlockingQueue<Runnable> events = new LinkedBlockingQueue<>();
+        private final Set<InetAddress> addresses = new LinkedHashSet<>();
+        private final List<Stage> stages = new ArrayList<>();
+        private final CountDownLatch firstProbe = new CountDownLatch(1);
+        private final Stage direct;
+        private final Stage kvn;
+        private final long deadline;
+        private boolean closed;
+        private int discovering;
+        private int running;
+        private int nextStage;
+
+        Run(ProbeConfig config, int deadlineMs, List<InetAddress> seed,
+            List<AddressSource> sources, ProbeCalls probeCalls, Set<Choice> excluded,
+            NetworkClient.DiagnosticListener listener) {
+            this.config = config;
+            this.deadlineMs = deadlineMs;
+            this.seed = seed;
+            this.sources = sources;
+            this.probeCalls = probeCalls;
+            this.excluded = new HashSet<>(excluded);
+            this.listener = listener;
+            this.probes = pool(config.parallel(), "rutor-mirror-probe");
+            this.resolvers = pool(Math.max(1, Math.min(RESOLVER_THREADS, sources.size())),
+                    "rutor-mirror-dns");
+            this.discovering = sources.size();
+            Stage directStage = null;
+            Stage kvnStage = null;
+            for (String name : config.order()) {
+                switch (name) {
+                    case DIRECT_TLS:
+                        directStage = new Stage(name, config.sni());
+                        stages.add(directStage);
+                        break;
+                    case KVN_TLS:
+                        kvnStage = new Stage(name, config.sni());
+                        stages.add(kvnStage);
+                        break;
+                    case PLAIN_HTTP:
+                        stages.add(new Stage(name, config.httpHosts()));
+                        break;
+                    default:
+                        break;
+                }
+            }
+            this.direct = directStage;
+            this.kvn = kvnStage;
+            this.deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
+        }
+
+        Choice probe() {
+            Choice winner = null;
+            try {
+                log("strategy priority: " + config.order() + ", deadline " + deadlineMs
+                        + " ms, probe timeout " + config.probeTimeoutMs() + " ms");
+                log("pool json: " + seed.size() + " " + addressList(seed));
+                publish(seed);
+                fillProbeSlots();
+                if (running == 0) {
+                    firstProbe.countDown();
+                }
+                for (AddressSource source : sources) {
+                    resolvers.execute(() -> resolve(source));
+                }
+                winner = awaitWinner();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                log("mirror probe interrupted");
+            } finally {
+                synchronized (this) {
+                    closed = true;
+                }
+                calls.cancel();
+                probes.shutdownNow();
+                resolvers.shutdownNow();
+            }
+            if (winner == null) {
+                // Include outcomes already posted within the deadline even if dispatch fell behind.
+                Runnable event;
+                while ((event = events.poll()) != null) {
+                    event.run();
+                }
+                winner = bestSuccess();
+            }
+            if (winner == null) {
+                log("no working strategy found");
+            } else {
+                Log.i(TAG, "Selected " + winner);
+                log("selected: " + winner);
+            }
+            log("mirror address pool: " + addresses.size() + " " + addressList(addresses));
+            logStageSummary();
+            return winner;
+        }
+
+        private Choice awaitWinner() throws InterruptedException {
+            while (timeLeft() > 0) {
+                boolean exhausted = true;
+                for (Stage stage : stages) {
+                    if (stage.winner != null) {
+                        return stage.winner;
+                    }
+                    if (!inputClosed(stage) || stage.completed < stage.total) {
+                        exhausted = false;
+                        break;
+                    }
+                }
+                if (exhausted) {
+                    return null;
+                }
+                fillProbeSlots();
+                long remaining = timeLeft();
+                if (remaining <= 0) {
+                    break;
+                }
+                Runnable event = events.poll(remaining, TimeUnit.NANOSECONDS);
+                if (event == null) {
+                    break;
+                }
+                event.run();
+            }
+            log("mirror probe deadline reached");
+            return null;
+        }
+
+        private boolean inputClosed(Stage stage) {
+            if (stage == kvn) {
+                return direct == null || discovering == 0 && direct.completed == direct.total;
+            }
+            return discovering == 0;
+        }
+
+        private Choice bestSuccess() {
+            for (Stage stage : stages) {
+                if (stage.winner != null) {
+                    return stage.winner;
+                }
+            }
+            return null;
+        }
+
+        private void publish(List<InetAddress> found) {
+            for (InetAddress address : found) {
+                boolean first = addresses.add(address);
+                for (Stage stage : stages) {
+                    if (stage == kvn) {
+                        continue;
+                    }
+                    for (ProbeQueue queue : stage.queues.values()) {
+                        enqueue(stage, queue, address, first);
+                    }
+                }
+            }
+        }
+
+        private void enqueue(Stage stage, ProbeQueue queue, InetAddress address, boolean first) {
+            Choice choice = queue.choice(address);
+            if (!excluded.contains(choice)) {
+                queue.pending.add(choice);
+                if (first) {
+                    stage.total++;
+                }
+            }
+        }
+
+        private void fillProbeSlots() {
+            while (running < config.parallel() && timeLeft() > 0) {
+                boolean submitted = false;
+                for (int index = 0; index < stages.size(); index++) {
+                    Stage stage = stages.get(nextStage);
+                    nextStage = (nextStage + 1) % stages.size();
+                    if (stage.winner != null) {
+                        continue;
+                    }
+                    Choice choice = stage.take();
+                    if (choice != null) {
+                        running++;
+                        probes.execute(() -> check(stage, choice));
+                        submitted = true;
+                        break;
+                    }
+                }
+                if (!submitted) {
+                    return;
+                }
+            }
+        }
+
+        private void resolve(AddressSource source) {
+            List<InetAddress> found;
+            String description;
+            try {
+                firstProbe.await();
+                if (timeLeft() <= 0) {
+                    return;
+                }
+                found = source.lookup.resolve(calls);
+                description = found.isEmpty() ? "no addresses" : addressList(found);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception exception) {
+                found = Collections.emptyList();
+                description = "failed: " + exception.getClass().getSimpleName();
+            }
+            List<InetAddress> result = found;
+            String line = "pool " + source.label + " -> " + description;
+            post(() -> {
+                discovering--;
+                log(line);
+                publish(result);
+            });
+        }
+
+        private void check(Stage stage, Choice choice) {
+            Outcome outcome;
+            try {
+                long remaining = timeLeft();
+                if (remaining <= 0) {
+                    return;
+                }
+                int timeoutMs = (int) Math.min(config.probeTimeoutMs(),
+                        Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
+                Call call = probeCalls.newCall(choice, timeoutMs, firstProbe::countDown);
+                if (!calls.register(call)) {
+                    return;
+                }
+                try {
+                    outcome = execute(call, config.markers());
+                } finally {
+                    calls.remove(call);
+                }
+            } catch (RuntimeException exception) {
+                outcome = Outcome.failure(exception, false);
+            } finally {
+                firstProbe.countDown();
+            }
+            Outcome result = outcome;
+            post(() -> complete(stage, choice, result));
+        }
+
+        private void complete(Stage stage, Choice choice, Outcome outcome) {
+            running--;
+            stage.completed++;
+            if (outcome.reason == null) {
+                if (stage.winner == null) {
+                    stage.winner = choice;
+                }
+                log("OK " + choice);
+                return;
+            }
+            Integer count = stage.failures.get(outcome.reason);
+            stage.failures.put(outcome.reason, count == null ? 1 : count + 1);
+            log("FAIL " + choice + " " + outcome.reason + outcome.detail);
+            if (stage == direct && kvn != null && outcome.retryTls) {
+                enqueue(kvn, kvn.queues.get(choice.host), choice.address, true);
+            }
+        }
+
+        private synchronized void post(Runnable event) {
+            if (!closed && timeLeft() > 0) {
+                events.add(event);
+            }
+        }
+
+        private long timeLeft() {
+            return deadline - System.nanoTime();
+        }
+
+        private void logStageSummary() {
+            log("strategy summary:");
+            for (Stage stage : stages) {
+                int abandoned = stage.total - stage.completed;
+                String state;
+                if (stage.winner != null) {
+                    state = "OK " + stage.winner.baseUrl + " ["
+                            + stage.winner.address.getHostAddress() + "]";
+                } else {
+                    state = inputClosed(stage) && abandoned == 0 ? "FAIL" : "INCOMPLETE";
+                }
+                log("  " + stage.name + ": " + state + " (" + stage.completed + "/"
+                        + stage.total + " completed, " + abandoned + " abandoned); failures: "
+                        + (stage.failures.isEmpty() ? "none" : stage.failures));
+            }
+        }
+
+        private void log(String message) {
+            if (listener != null) {
+                listener.onDiagnosticLog(message);
+            }
+        }
+    }
+
+    private static final class Stage {
+        final String name;
+        final Map<String, ProbeQueue> queues = new LinkedHashMap<>();
+        final List<ProbeQueue> order = new ArrayList<>();
+        final Map<String, Integer> failures = new LinkedHashMap<>();
+        int total;
+        int completed;
+        int nextQueue;
+        Choice winner;
+
+        Stage(String name, List<String> hosts) {
+            this.name = name;
+            for (String host : hosts) {
+                ProbeQueue queue = new ProbeQueue(name, host);
+                queues.put(host, queue);
+                order.add(queue);
+            }
+        }
+
+        Choice take() {
+            for (int index = 0; index < order.size(); index++) {
+                ProbeQueue queue = order.get(nextQueue);
+                nextQueue = (nextQueue + 1) % order.size();
+                Choice choice = queue.take();
+                if (choice != null) {
+                    return choice;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static final class ProbeQueue {
+        final String stage;
+        final String host;
+        final String baseUrl;
+        final ArrayDeque<Choice> pending = new ArrayDeque<>();
+        final Set<InetAddress> taken = new HashSet<>();
+
+        ProbeQueue(String stage, String host) {
+            this.stage = stage;
+            this.host = host;
+            this.baseUrl = (PLAIN_HTTP.equals(stage) ? "http://" : "https://") + host;
+        }
+
+        Choice choice(InetAddress address) {
+            return new Choice(baseUrl, address, stage, host);
+        }
+
+        Choice take() {
+            Choice choice;
+            while ((choice = pending.poll()) != null) {
+                if (taken.add(choice.address)) {
+                    return choice;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static Outcome execute(Call call, List<String> markers) {
+        Response response;
         try {
-            List<InetAddress> resolved = client.resolveHost(host);
-            pool.addAll(resolved);
-            log("pool dns " + host + " -> " + addressList(resolved));
-        } catch (UnknownHostException exception) {
-            // The static and DoH lists may still know this host.
-            log("pool dns " + host + " -> failed: "
-                    + exception.getClass().getSimpleName());
+            response = call.execute();
+        } catch (IOException exception) {
+            return Outcome.failure(exception, retryTls(exception, call.isCanceled()));
+        }
+        try (Response result = response) {
+            return isCatalog(result, markers) ? Outcome.SUCCESS
+                    : new Outcome("HTTP " + result.code() + " without catalog", "", false);
+        } catch (IOException exception) {
+            return Outcome.failure(exception, false);
         }
     }
 
-    private boolean isCatalog(Response response) throws IOException {
-        if (!response.isSuccessful()) {
+    private static boolean retryTls(IOException error, boolean canceled) {
+        if (canceled && (!(error instanceof InterruptedIOException)
+                || !"timeout".equalsIgnoreCase(error.getMessage()))) {
             return false;
         }
+        boolean transportFailure = false;
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SSLPeerUnverifiedException || cause instanceof CertificateException
+                    || cause instanceof CertPathValidatorException) {
+                return false;
+            }
+            if (cause instanceof SocketException || cause instanceof InterruptedIOException
+                    || cause instanceof EOFException || cause instanceof SSLException) {
+                transportFailure = true;
+            }
+        }
+        return transportFailure;
+    }
+
+    private static final class Outcome {
+        static final Outcome SUCCESS = new Outcome(null, "", false);
+        final String reason;
+        final String detail;
+        final boolean retryTls;
+
+        Outcome(String reason, String detail, boolean retryTls) {
+            this.reason = reason;
+            this.detail = detail;
+            this.retryTls = retryTls;
+        }
+
+        static Outcome failure(Exception error, boolean retryTls) {
+            String reason = error.getClass().getSimpleName();
+            return new Outcome(reason, error.getMessage() == null ? "" : ": " + error.getMessage(),
+                    retryTls);
+        }
+    }
+
+    private static boolean isCatalog(Response response, List<String> markers) throws IOException {
         ResponseBody body = response.body();
-        if (body == null) {
+        if (!response.isSuccessful() || body == null) {
             return false;
         }
-        Document document = Jsoup.parse(body.byteStream(), null,
-                response.request().url().toString());
+        Document document = Jsoup.parse(body.byteStream(), null, response.request().url().toString());
         if (RutorParser.isRutorCatalogDocument(document)) {
             return true;
         }
-        // Markers are configured as markup (for example "<title>"), which never
-        // appears in document.text(); check the serialized document instead.
-        String content = document.outerHtml().toLowerCase();
-        for (String marker : config.markers()) {
-            if (!content.contains(marker.toLowerCase())) {
+        String content = document.outerHtml().toLowerCase(Locale.ROOT);
+        for (String marker : markers) {
+            if (!content.contains(marker.toLowerCase(Locale.ROOT))) {
                 return false;
             }
         }
         return true;
     }
 
-    private final class TlsProbe implements Callable<Choice> {
-        private final String sni;
-        private final InetAddress address;
-        private final boolean kvn;
-        private final Stage stage;
-
-        TlsProbe(String sni, InetAddress address, boolean kvn, Stage stage) {
-            this.sni = sni;
-            this.address = address;
-            this.kvn = kvn;
-            this.stage = stage;
-        }
-
-        @Override
-        public Choice call() {
-            String url = "https://" + sni + PROBE_PATH;
-            try {
-                Request request = new Request.Builder().url(url).get().build();
-                Call call = kvn
-                        ? RutorRequestFactory.kvnOnly().newCall(
-                                request, config.probeTimeoutMs(), sni, address)
-                        : RutorRequestFactory.get().newCall(
-                                request, config.probeTimeoutMs(), sni, address);
-                try (Response response = call.execute()) {
-                    if (isCatalog(response)) {
-                        stage.recordSuccess();
-                        log("OK " + url + " [" + addressText(address) + "] "
-                                + (kvn ? "kvn_tls" : "direct_tls"));
-                        return new Choice("https://" + sni, address,
-                                kvn ? "kvn_tls" : "direct_tls", sni);
-                    }
-                    String reason = "HTTP " + response.code() + " without catalog";
-                    stage.recordFailure(reason);
-                    log("rejected " + url + " [" + addressText(address) + "] " + reason);
-                }
-            } catch (Exception exception) {
-                Log.d(TAG, "TLS probe failed " + sni + " [" + address + "]: " + exception);
-                String reason = failureReason(exception);
-                stage.recordFailure(reason);
-                log("FAIL " + url + " [" + addressText(address) + "] " + reason + ": "
-                        + (exception.getMessage() == null
-                                ? exception.getClass().getSimpleName() : exception.getMessage()));
-            }
-            return null;
-        }
-    }
-
-    private final class HttpProbe implements Callable<Choice> {
-        private final String host;
-        private final InetAddress address;
-        private final Stage stage;
-
-        HttpProbe(String host, InetAddress address, Stage stage) {
-            this.host = host;
-            this.address = address;
-            this.stage = stage;
-        }
-
-        @Override
-        public Choice call() {
-            String url = "http://" + host + PROBE_PATH;
-            try {
-                Request request = new Request.Builder().url(url).get().build();
-                Call call = RutorRequestFactory.get().newCall(
-                        request, config.probeTimeoutMs(), host, address);
-                try (Response response = call.execute()) {
-                    if (isCatalog(response)) {
-                        stage.recordSuccess();
-                        log("OK " + url + " [" + addressText(address) + "] plain_http");
-                        return new Choice("http://" + host, address, "plain_http", host);
-                    }
-                    String reason = "HTTP " + response.code() + " without catalog";
-                    stage.recordFailure(reason);
-                    log("rejected " + url + " [" + addressText(address) + "] " + reason);
-                }
-            } catch (Exception exception) {
-                Log.d(TAG, "HTTP probe failed " + host + " [" + address + "]: " + exception);
-                String reason = failureReason(exception);
-                stage.recordFailure(reason);
-                log("FAIL " + url + " [" + addressText(address) + "] " + reason + ": "
-                        + (exception.getMessage() == null
-                                ? exception.getClass().getSimpleName() : exception.getMessage()));
-            }
-            return null;
-        }
-    }
-
-    private static String addressText(InetAddress address) {
-        return address == null ? "" : address.getHostAddress();
-    }
-
-    private static String addressList(List<InetAddress> addresses) {
+    private static String addressList(Iterable<InetAddress> addresses) {
         StringBuilder result = new StringBuilder();
         for (InetAddress address : addresses) {
             if (result.length() > 0) {
                 result.append(',');
             }
-            result.append(addressText(address));
+            result.append(address.getHostAddress());
         }
         return result.toString();
     }
 
-    /** Short strategy-independent reason used in the per-stage summary. */
-    private static String failureReason(Exception exception) {        if (exception instanceof java.net.SocketTimeoutException) {
-            return "timeout";
-        }
-        if (exception instanceof javax.net.ssl.SSLException) {
-            return "TLS " + exception.getClass().getSimpleName();
-        }
-        if (exception instanceof java.net.UnknownHostException) {
-            return "DNS " + exception.getClass().getSimpleName();
-        }
-        if (exception instanceof java.net.ConnectException) {
-            return "connect " + exception.getClass().getSimpleName();
-        }
-        return exception.getClass().getSimpleName();
+    private static ExecutorService pool(int size, String name) {
+        return Executors.newFixedThreadPool(size, runnable -> {
+            Thread thread = new Thread(runnable, name);
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 }

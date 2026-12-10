@@ -5,7 +5,7 @@ import android.util.Log;
 
 import com.github.dimzon.rutorushka.tv.R;
 import com.github.dimzon.rutorushka.tv.kvn.DohDns;
-import com.github.dimzon.rutorushka.tv.kvn.FragmentingSocketFactory;
+import com.github.dimzon.rutorushka.tv.kvn.KvnProxy;
 import com.github.dimzon.rutorushka.tv.kvn.TargetIps;
 import com.github.dimzon.rutorushka.tv.utils.Constants;
 
@@ -61,6 +61,8 @@ import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.Credentials;
 import okhttp3.Dns;
+import okhttp3.EventListener;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -208,21 +210,92 @@ public final class NetworkClient implements Call.Factory {
     /** Builds a timeout/pin-aware call for any client, including fallback clients. */
     public static Call newCall(OkHttpClient client, Request request, int timeoutMs,
                                String pinnedHost, InetAddress address) {
+        OkHttpClient.Builder builder = withTimeout(client, timeoutMs);
+        if (pinnedHost != null && address != null) {
+            pinDns(builder, client.dns(), pinnedHost, address);
+        }
+        return builder.build().newCall(request);
+    }
+
+    /** Binds a mirror request to its selected origin and address. */
+    static Call newMirrorCall(OkHttpClient client, Context context, Request request,
+                              int timeoutMs, InetAddress address, boolean kvn) {
+        return newMirrorCall(client, context, request, timeoutMs, address, kvn, null);
+    }
+
+    static Call newMirrorCall(OkHttpClient client, Context context, Request request,
+                              int timeoutMs, InetAddress address, boolean kvn, Runnable onStart) {
+        HttpUrl origin = request.url();
+        OkHttpClient.Builder builder = withTimeout(client, timeoutMs).proxy(Proxy.NO_PROXY);
+        if (kvn) {
+            KvnProxy.pinTunnel(builder, context, origin, address);
+        } else {
+            pinDns(builder, client.dns(), origin.host(), address);
+        }
+        if (onStart != null) {
+            builder.eventListener(new EventListener() {
+                @Override
+                public void callStart(Call call) {
+                    onStart.run();
+                }
+            });
+        }
+        builder.followSslRedirects(false).addNetworkInterceptor(chain -> {
+            if (!sameOrigin(origin, chain.request().url())) {
+                throw new IOException("Mirror response redirected to a different origin");
+            }
+            Response response = chain.proceed(chain.request());
+            String location = response.header("Location");
+            if (response.isRedirect() && location != null) {
+                HttpUrl target = response.request().url().resolve(location);
+                if (target != null && !sameOrigin(origin, target)) {
+                    response.close();
+                    throw new IOException("Mirror response redirected to a different origin");
+                }
+            }
+            return response;
+        });
+        return builder.build().newCall(request);
+    }
+
+    private static boolean sameOrigin(HttpUrl origin, HttpUrl target) {
+        return origin.scheme().equals(target.scheme()) && origin.host().equals(target.host())
+                && origin.port() == target.port();
+    }
+
+    private static OkHttpClient.Builder withTimeout(OkHttpClient client, int timeoutMs) {
         if (timeoutMs <= 0) {
             throw new IllegalArgumentException("timeoutMs must be positive");
         }
-        OkHttpClient.Builder builder = client.newBuilder()
+        return client.newBuilder()
                 .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS);
-        if (pinnedHost != null && address != null) {
-            final String host = pinnedHost.toLowerCase(Locale.US);
-            final Dns delegate = client.dns();
-            builder.dns(hostname -> host.equalsIgnoreCase(hostname)
-                    ? Collections.singletonList(address) : delegate.lookup(hostname));
+    }
+
+    private static void pinDns(OkHttpClient.Builder builder, Dns delegate,
+                               String host, InetAddress address) {
+        builder.dns(hostname -> host.equalsIgnoreCase(hostname)
+                ? Collections.singletonList(address) : delegate.lookup(hostname));
+    }
+
+    synchronized MirrorNetwork mirrorNetwork() {
+        return new MirrorNetwork(currentConfig, currentClient);
+    }
+
+    static final class MirrorNetwork {
+        final NetworkSettings.Config config;
+        final OkHttpClient client;
+
+        MirrorNetwork(NetworkSettings.Config config, OkHttpClient client) {
+            this.config = config;
+            this.client = client;
         }
-        return builder.build().newCall(request);
+
+        Dns discoveryDns() {
+            return dnsFor(config);
+        }
     }
 
     /** Pins a mirror host to a known-good address for subsequent requests. */
@@ -275,6 +348,15 @@ public final class NetworkClient implements Call.Factory {
 
         OkHttpClient diagnosticClient = buildClient(candidate, false);
         try {
+            if (candidate.proxyType == NetworkSettings.ProxyType.OFF) {
+                log(listener, "automatic mirror probe: proxy is off");
+                MirrorProber.Choice choice = new MirrorProber(
+                        new MirrorNetwork(candidate, diagnosticClient), appContext, listener).probe();
+                String label = appContext.getString(R.string.network_diagnostics_result);
+                String detail = choice == null ? appContext.getString(R.string.network_no_mirror)
+                        : choice.toString();
+                return Collections.singletonList(new DiagnosticResult(label, choice != null, detail));
+            }
             if (candidate.proxyType == NetworkSettings.ProxyType.SOCKS) {
                 synchronized (SOCKS_AUTH_LOCK) {
                     NetworkSettings.Config activeConfig = currentConfig;

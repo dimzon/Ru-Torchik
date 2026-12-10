@@ -9,9 +9,12 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
+import okhttp3.Call;
 import okhttp3.Dns;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -31,10 +34,9 @@ import okhttp3.Response;
  */
 public final class DohResolver {
 
-    private static final String[] SERVERS = {
+    private static final List<String> SERVERS = Collections.unmodifiableList(Arrays.asList(
             "https://cloudflare-dns.com/dns-query",
-            "https://dns.google/dns-query"
-    };
+            "https://dns.google/dns-query"));
     private static final int TIMEOUT_MS = 5000;
 
     private final OkHttpClient client;
@@ -55,15 +57,15 @@ public final class DohResolver {
     }
 
     public List<InetAddress> resolve(String host) {
-        for (int i = 0; i < SERVERS.length; i++) {
-            try {
-                List<InetAddress> addresses = query(SERVERS[i], host);
+        for (String server : SERVERS) {
+            try (Response response = newQuery(server, host).execute()) {
+                List<InetAddress> addresses = readAnswer(response);
                 if (!addresses.isEmpty()) {
                     return addresses;
                 }
             } catch (Exception e) {
                 if (Boolean.getBoolean("kvn.debug")) {
-                    System.err.println("DoH " + SERVERS[i] + " failed: " + e);
+                    System.err.println("DoH " + server + " failed: " + e);
                 }
             }
         }
@@ -74,24 +76,25 @@ public final class DohResolver {
         }
     }
 
-    private List<InetAddress> query(String url, String host) throws IOException {
-        byte[] question = buildQuery(host);
-        RequestBody body = RequestBody.create(DNS_MESSAGE, question);
+    public static List<String> servers() {
+        return SERVERS;
+    }
+
+    /** Builds one resolver request so discovery can schedule and cancel it independently. */
+    public Call newQuery(String server, String host) throws IOException {
         Request request = new Request.Builder()
-                .url(url)
-                .post(body)
+                .url(server)
+                .post(RequestBody.create(DNS_MESSAGE, buildQuery(host)))
                 .header("Accept", "application/dns-message")
                 .build();
+        return client.newCall(request);
+    }
 
-        Response response = client.newCall(request).execute();
-        try {
-            if (response.code() != 200) {
-                throw new IOException("DoH HTTP status " + response.code());
-            }
-            return parseA(response.body().bytes());
-        } finally {
-            response.close();
+    public static List<InetAddress> readAnswer(Response response) throws IOException {
+        if (response.code() != 200 || response.body() == null) {
+            throw new IOException("Missing DoH answer (HTTP " + response.code() + ")");
         }
+        return parseA(response.body().bytes());
     }
 
     static byte[] buildQuery(String host) throws IOException {

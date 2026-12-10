@@ -6,6 +6,7 @@ import android.util.Log;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -13,6 +14,11 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okio.ByteString;
 
 /** Local CONNECT proxy that rewrites the first TLS record before relaying it. */
 public final class KvnProxy {
@@ -25,6 +31,7 @@ public final class KvnProxy {
     private final DohResolver resolver;
     private final Proxy proxy;
     private final Context context;
+    private final String pinPrefix = "Kvn " + UUID.randomUUID() + " ";
 
     private KvnProxy(Context context) {
         this.context = context;
@@ -42,11 +49,57 @@ public final class KvnProxy {
         }
     }
 
-    public static synchronized Proxy get(Context context) {
+    public static Proxy get(Context context) {
+        return instance(context).proxy;
+    }
+
+    private static synchronized KvnProxy instance(Context context) {
         if (instance == null) {
-            instance = new KvnProxy(context.getApplicationContext());
+            instance = new KvnProxy(context == null ? null : context.getApplicationContext());
         }
-        return instance.proxy;
+        return instance;
+    }
+
+    /** Supplies the address to this CONNECT tunnel while retaining the URL's TLS identity. */
+    public static void pinTunnel(OkHttpClient.Builder builder, Context context,
+                                 HttpUrl origin, InetAddress address) {
+        KvnProxy local = instance(context);
+        int scope = address instanceof Inet6Address ? ((Inet6Address) address).getScopeId() : 0;
+        String pin = local.pinPrefix + ByteString.of(address.getAddress()).hex() + ":" + scope;
+        // OkHttp includes the authenticator in its connection identity.
+        builder.proxy(local.proxy).proxyAuthenticator((route, response) -> {
+            HttpUrl url = response.request().url();
+            if (!"OkHttp-Preemptive".equals(response.header("Proxy-Authenticate"))
+                    || !origin.host().equals(url.host()) || origin.port() != url.port()
+                    || !origin.scheme().equals(url.scheme())) {
+                return null;
+            }
+            return response.request().newBuilder().header("Proxy-Authorization", pin).build();
+        });
+    }
+
+    private InetAddress pinnedAddress(String headers) throws IOException {
+        for (String line : headers.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon < 0 || !"Proxy-Authorization".equalsIgnoreCase(line.substring(0, colon))) {
+                continue;
+            }
+            String pin = line.substring(colon + 1).trim();
+            if (!pin.startsWith(pinPrefix)) {
+                throw new IOException("Invalid tunnel authorization");
+            }
+            int separator = pin.lastIndexOf(':');
+            try {
+                byte[] bytes = ByteString.decodeHex(pin.substring(pinPrefix.length(), separator))
+                        .toByteArray();
+                int scope = Integer.parseInt(pin.substring(separator + 1));
+                return scope == 0 ? InetAddress.getByAddress(bytes)
+                        : Inet6Address.getByAddress(null, bytes, scope);
+            } catch (IllegalArgumentException | IndexOutOfBoundsException exception) {
+                throw new IOException("Invalid tunnel address", exception);
+            }
+        }
+        return null;
     }
 
     private final class Acceptor implements Runnable {
@@ -115,9 +168,8 @@ public final class KvnProxy {
                 String headers = readHeaders(client.getInputStream());
 
                 if ("CONNECT".equalsIgnoreCase(words[0])) {
-                    // Answer before DNS resolution: OkHttp starts its TLS handshake as soon as
-                    // it sees 200, so the (slow) DoH lookup overlaps ClientHello instead of
-                    // eating the caller's request timeout.
+                    InetAddress pinned = pinnedAddress(headers);
+                    // An unpinned tunnel can start reading ClientHello while DNS resolves.
                     client.getOutputStream().write((
                             "HTTP/1.1 200 Connection Established\r\n"
                                     + "Content-Length: 0\r\n"
@@ -125,7 +177,7 @@ public final class KvnProxy {
                                     + "\r\n").getBytes("US-ASCII"));
                     client.getOutputStream().flush();
                     target = new Socket();
-                    InetAddress address = pickAddress(host);
+                    InetAddress address = pinned == null ? pickAddress(host) : pinned;
                     target.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MS);
                     relayWithRewrite(client, target);
                 } else {
