@@ -5,6 +5,7 @@
     <string name="close">Փակել</string>
     <string name="category_search">Որոնում</string>
     <string name="category_favorites">Ընտրյալներ</string>
+    <string name="category_top">Հայտնի</string>
     <string name="category_kino">Ֆիլմեր</string>
     <string name="category_nashe_kino">Մեր կինո</string>
     <string name="category_seriali">Արտասահմանյան սերիալներ</string>
@@ -27,6 +28,9 @@
     <string name="voice_search_unavailable">Ձայնային որոնումը այս սարքում անհասանելի է</string>
     <string name="settings_button">Կարգավորումներ</string>
     <string name="settings_title">Կարգավորումներ</string>
+    <string name="behavior_title">Վարքագիծ</string>
+    <string name="settings_remember_section_title">Հիշել վերջին բաժինը</string>
+    <string name="settings_remember_section_summary">Մեկնարկելիս բացել այն բաժինը, որտեղ կանգ եք առել</string>
     <string name="settings_version">Ռու-Տորչիկ · %1$s</string>
     <string name="font_type_title">Ինտերֆեյսի տառատեսակ</string>
     <string name="font_system">Համակարգային</string>

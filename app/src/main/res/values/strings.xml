@@ -5,6 +5,7 @@
     <string name="close">Закрыть</string>
     <string name="category_search">Поиск</string>
     <string name="category_favorites">Избранное</string>
+    <string name="category_top">Популярные</string>
     <string name="category_kino">Фильмы</string>
     <string name="category_nashe_kino">Наше кино</string>
     <string name="category_seriali">Зарубежные сериалы</string>
@@ -27,6 +28,9 @@
     <string name="voice_search_unavailable">Голосовой поиск недоступен на этом устройстве</string>
     <string name="settings_button">Настройки</string>
     <string name="settings_title">Настройки</string>
+    <string name="behavior_title">Поведение</string>
+    <string name="settings_remember_section_title">Запоминать последний раздел</string>
+    <string name="settings_remember_section_summary">При запуске открывать раздел, на котором вы остановились</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">Шрифт интерфейса</string>
     <string name="font_system">Системный</string>

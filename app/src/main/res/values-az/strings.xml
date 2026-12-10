@@ -5,6 +5,7 @@
     <string name="close">Bağla</string>
     <string name="category_search">Axtarış</string>
     <string name="category_favorites">Seçilmişlər</string>
+    <string name="category_top">Populyar</string>
     <string name="category_kino">Filmlər</string>
     <string name="category_nashe_kino">Bizim kino</string>
     <string name="category_seriali">Xarici seriallar</string>
@@ -27,6 +28,9 @@
     <string name="voice_search_unavailable">Səsli axtarış bu cihazda əlçatmazdır</string>
     <string name="settings_button">Parametrlər</string>
     <string name="settings_title">Parametrlər</string>
+    <string name="behavior_title">Davranış</string>
+    <string name="settings_remember_section_title">Son bölməni yadda saxla</string>
+    <string name="settings_remember_section_summary">Başlatıldıqda dayandığınız bölməni açın</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">İnterfeys şrifti</string>
     <string name="font_system">Sistem</string>

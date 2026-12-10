@@ -5,6 +5,7 @@
     <string name="close">დახურვა</string>
     <string name="category_search">ძიება</string>
     <string name="category_favorites">რჩეულები</string>
+    <string name="category_top">პოპულარული</string>
     <string name="category_kino">ფილმები</string>
     <string name="category_nashe_kino">ჩვენი კინო</string>
     <string name="category_seriali">უცხოური სერიალები</string>
@@ -27,6 +28,9 @@
     <string name="voice_search_unavailable">ხმოვანი ძიება ამ მოწყობილობაზე მიუწვდომელია</string>
     <string name="settings_button">პარამეტრები</string>
     <string name="settings_title">პარამეტრები</string>
+    <string name="behavior_title">ქცევა</string>
+    <string name="settings_remember_section_title">ბოლო განყოფილების დამახსოვრება</string>
+    <string name="settings_remember_section_summary">გაშვებისას გახსენით განყოფილება, სადაც შეჩერდით</string>
     <string name="settings_version">რუ-ტორჩიკი · %1$s</string>
     <string name="font_type_title">ინტერფეისის შრიფტი</string>
     <string name="font_system">სისტემური</string>

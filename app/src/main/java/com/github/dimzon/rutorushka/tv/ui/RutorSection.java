@@ -7,6 +7,7 @@ import com.github.dimzon.rutorushka.tv.R;
 public enum RutorSection {
     SEARCH(R.string.category_search, null, true, false, false),
     FAVORITES(R.string.category_favorites, null, false, true, false),
+    TOP(R.string.category_top, null, false, false, false),
     KINO(R.string.category_kino, 1, false, false, false),
     NASHE_KINO(R.string.category_nashe_kino, 5, false, false, false),
     NAUCHPOP(R.string.category_nauchpop, 12, false, false, false),
@@ -55,6 +56,41 @@ public enum RutorSection {
 
     public boolean isHistory() {
         return history;
+    }
+
+    public boolean isTop() {
+        return this == TOP;
+    }
+
+    /** Route of the same category on the /top page, or null when /top has no such block. */
+    @Nullable
+    public String getTopSlug() {
+        switch (this) {
+            case KINO:
+                return "kino";
+            case NASHE_KINO:
+                return "nashe_kino";
+            case NAUCHPOP:
+                return "nauchno_popularnoe";
+            case SERIALI:
+                return "seriali";
+            case NASHI_SERIALI:
+                return "nashi_seriali";
+            case TV:
+                return "tv";
+            case CARTOONS:
+                return "multiki";
+            case ANIME:
+                return "anime";
+            case INOSTRANNOE:
+                return "inostrannoe";
+            case SPORT:
+                return "sport";
+            case JUMOR:
+                return "jumor";
+            default:
+                return null;
+        }
     }
 
     public static RutorSection fromString(@Nullable String value) {

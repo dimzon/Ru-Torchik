@@ -5,6 +5,7 @@
     var config = null;
     var tab = 'catalog';
     var categoryId = null;
+    var TOP_CATEGORY = -1;
     var searchCategories = [];
     var sort = 0;
     var page = 0;
@@ -26,8 +27,13 @@
     function firstCategoryId() {
         var sections = (config && config.sections) || [];
         for (var i = 0; i < sections.length; i++) {
-            if (sections[i].kind === 'category' && sections[i].categoryId > 0) {
-                return sections[i].categoryId;
+            if (sections[i].kind === 'top') {
+                return TOP_CATEGORY;
+            }
+        }
+        for (var j = 0; j < sections.length; j++) {
+            if (sections[j].kind === 'category' && sections[j].categoryId > 0) {
+                return sections[j].categoryId;
             }
         }
         return 0;
@@ -74,8 +80,12 @@
             return '#/torrent/' + currentItem.id;
         }
         var parts = ['#/' + tab];
-        if (tab === 'catalog' && categoryId > 0) {
-            parts.push('category/' + categoryId);
+        if (tab === 'catalog') {
+            if (categoryId === TOP_CATEGORY) {
+                parts.push('top');
+            } else if (categoryId > 0) {
+                parts.push('category/' + categoryId);
+            }
         }
         if (tab === 'search') {
             var query = dom.searchInput.value.trim();
@@ -136,6 +146,9 @@
                 i++;
             } else if (token === 'category') {
                 categoryId = parseInt(value, 10) || null;
+                i++;
+            } else if (token === 'top') {
+                categoryId = TOP_CATEGORY;
                 i++;
             } else if (token === 'q') {
                 query = decodeURIComponent(value);
@@ -200,9 +213,15 @@
         } else {
             categoryId = id;
         }
+        updateSortVisibility();
         renderChips();
         reload();
         pushRoute();
+    }
+
+    function updateSortVisibility() {
+        var catalogTop = tab === 'catalog' && categoryId === TOP_CATEGORY;
+        dom.sortPanel.hidden = (tab !== 'catalog' && tab !== 'search') || catalogTop;
     }
 
     function renderChips() {
@@ -211,13 +230,21 @@
             return;
         }
         (config.sections || []).forEach(function (section) {
-            if (section.kind !== 'category') {
+            var id;
+            if (section.kind === 'top') {
+                if (tab !== 'catalog') {
+                    return;
+                }
+                id = TOP_CATEGORY;
+            } else if (section.kind === 'category') {
+                id = section.categoryId;
+            } else {
                 return;
             }
             dom.chips.appendChild(actor(null,
-                    isCategorySelected(section.categoryId) ? 'selected' : '',
+                    isCategorySelected(id) ? 'selected' : '',
                     section.label, function () {
-                        toggleCategory(section.categoryId);
+                        toggleCategory(id);
                     }));
         });
     }
@@ -230,6 +257,10 @@
             if (section.kind === 'category') {
                 entries.push({
                     tab: 'catalog', category: section.categoryId, label: section.label
+                });
+            } else if (section.kind === 'top') {
+                entries.push({
+                    tab: 'catalog', category: TOP_CATEGORY, label: section.label
                 });
             } else if (section.kind !== 'settings') {
                 entries.push({
@@ -353,9 +384,13 @@
         setStatus(label('loading'));
         var params = { page: String(page), sort: String(sort) };
         if (tab === 'catalog') {
-            params.kind = 'category';
-            if (categoryId > 0) {
-                params.category = String(categoryId);
+            if (categoryId === TOP_CATEGORY) {
+                params.kind = 'top';
+            } else {
+                params.kind = 'category';
+                if (categoryId > 0) {
+                    params.category = String(categoryId);
+                }
             }
         } else {
             params.kind = tab;
@@ -412,6 +447,9 @@
 
     function selectTab(next, push) {
         tab = next;
+        if (tab === 'catalog' && (categoryId === null || categoryId === 0)) {
+            categoryId = firstCategoryId();
+        }
         currentItem = null;
         dom.detailsView.hidden = true;
         dom.listView.hidden = false;
@@ -419,7 +457,7 @@
         dom.title.textContent = label(tab);
         dom.searchPanel.hidden = tab !== 'search';
         dom.chips.hidden = tab !== 'catalog' && tab !== 'search';
-        dom.sortPanel.hidden = tab !== 'catalog' && tab !== 'search';
+        updateSortVisibility();
         renderTabs();
         renderChips();
         if (tab === 'search') {

@@ -216,8 +216,18 @@ public final class MainFragment extends Fragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
-        currentSection = RutorSection.fromString(
-                savedInstanceState == null ? null : savedInstanceState.getString(STATE_SECTION));
+        sectionState = new SectionState(requireContext());
+        if (savedInstanceState == null) {
+            RutorSection remembered = sectionState.remembersLastSection()
+                    ? sectionState.lastSection() : null;
+            currentSection = remembered == null ? RutorSection.KINO : remembered;
+            if (currentSection.isSearch() || currentSection == RutorSection.SETTINGS) {
+                currentSection = RutorSection.KINO;
+            }
+        } else {
+            currentSection = RutorSection.fromString(
+                    savedInstanceState.getString(STATE_SECTION));
+        }
         currentQuery = savedInstanceState == null ? "" :
                 nullableString(savedInstanceState.getString(STATE_QUERY));
         SharedPreferences preferences = requireContext()
@@ -243,7 +253,6 @@ public final class MainFragment extends Fragment {
         homeChannelsManager = new HomeChannelsManager(requireContext());
         torrentStoreRepository = TorrentStoreRepository.getInstance(requireContext());
 
-        sectionState = new SectionState(requireContext());
         visibleSections.clear();
         visibleSections.addAll(sectionState.visibleSections());
         if (!visibleSections.contains(currentSection)) {
@@ -852,6 +861,9 @@ public final class MainFragment extends Fragment {
             hideSettingsPanel(false);
         }
         currentSection = section;
+        if (sectionState != null) {
+            sectionState.setLastSection(section);
+        }
         nextPage = 1;
         loadingMore = false;
         noMorePages = false;
@@ -976,6 +988,12 @@ public final class MainFragment extends Fragment {
 
     private List<TorrentItem> fetchPage(RutorSection section, String query, int page,
                                         TorrentSort sort) throws IOException {
+        if (section.isTop()) {
+            if (page > 0) {
+                return new ArrayList<TorrentItem>();
+            }
+            return TopFeed.flatten(parser.getTopSections(), sectionState.visibleSections());
+        }
         if (section.isSearch()) {
             return parser.searchTorrents(query, page, sort, visibleCategoryIds());
         }
@@ -991,7 +1009,8 @@ public final class MainFragment extends Fragment {
         if (!viewReady || binding == null || torrentAdapter == null || settingsVisible) {
             return false;
         }
-        if (currentSection.isFavorites() || currentSection.isHistory()) {
+        if (currentSection.isTop() || currentSection.isFavorites()
+                || currentSection.isHistory()) {
             return false;
         }
         if (currentSection.isSearch() && currentQuery.trim().isEmpty()) {
@@ -1335,7 +1354,7 @@ public final class MainFragment extends Fragment {
             return;
         }
         if (!contentReadyForSection) {
-            if (currentSection.getCategoryId() != null
+            if (currentSection.isTop() || currentSection.getCategoryId() != null
                     || (currentSection.isSearch() && !currentQuery.trim().isEmpty())) {
                 pendingContentFocus = true;
             }
@@ -1696,6 +1715,9 @@ public final class MainFragment extends Fragment {
                     requireActivity().recreate();
                 }));
 
+        dialogBinding.settingsRememberSection.setOnCheckedChangeListener(
+                (button, checked) -> sectionState.setRememberLastSection(checked));
+
         dialogBinding.settingsPreferTorrserve.setOnCheckedChangeListener((button, checked) ->
                 PlaybackSettings.setPreferTorrServe(requireContext(), checked));
 
@@ -1783,6 +1805,11 @@ public final class MainFragment extends Fragment {
 
         renderSettingsFont.run();
         renderSettingsColorScheme.run();
+
+        dialogBinding.settingsRememberSection.setOnCheckedChangeListener(null);
+        dialogBinding.settingsRememberSection.setChecked(sectionState.remembersLastSection());
+        dialogBinding.settingsRememberSection.setOnCheckedChangeListener(
+                (button, checked) -> sectionState.setRememberLastSection(checked));
 
         dialogBinding.settingsPreferTorrserve.setOnCheckedChangeListener(null);
         dialogBinding.settingsPreferTorrserve.setChecked(
@@ -2073,10 +2100,14 @@ public final class MainFragment extends Fragment {
         blockHorizontalKeys(b.settingsFontValue);
 
         b.settingsColorSchemeValue.setNextFocusUpId(R.id.settings_font_value);
-        b.settingsColorSchemeValue.setNextFocusDownId(R.id.settings_prefer_torrserve);
+        b.settingsColorSchemeValue.setNextFocusDownId(R.id.settings_remember_section);
         blockHorizontalKeys(b.settingsColorSchemeValue);
 
-        b.settingsPreferTorrserve.setNextFocusUpId(R.id.settings_color_scheme_value);
+        b.settingsRememberSection.setNextFocusUpId(R.id.settings_color_scheme_value);
+        b.settingsRememberSection.setNextFocusDownId(R.id.settings_prefer_torrserve);
+        blockHorizontalKeys(b.settingsRememberSection);
+
+        b.settingsPreferTorrserve.setNextFocusUpId(R.id.settings_remember_section);
         b.settingsPreferTorrserve.setNextFocusDownId(R.id.settings_mirror_value);
         blockHorizontalKeys(b.settingsPreferTorrserve);
 

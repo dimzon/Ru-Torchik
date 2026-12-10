@@ -86,6 +86,41 @@ public class RutorParserTest {
     }
 
     @Test
+    public void topFixtureGroupsRowsBySlugAndCapsSections() throws Exception {
+        Document document = Jsoup.parse(readFixture("top_page.html"), OLD_BASE + "/top");
+        List<RutorParser.TopSection> sections = RutorParser.parseTopSections(
+                document, SELECTED_BASE);
+
+        assertEquals(3, sections.size());
+        assertNull(sections.get(0).getSlug());
+        assertEquals(2, sections.get(0).getItems().size());
+
+        RutorParser.TopSection kino = sections.get(1);
+        assertEquals("kino", kino.getSlug());
+        assertEquals(10, kino.getItems().size());
+        assertEquals(2001, kino.getItems().get(0).getTorrentId());
+        assertEquals(2010, kino.getItems().get(9).getTorrentId());
+        assertEquals("1.1 GB", kino.getItems().get(0).getSize());
+
+        RutorParser.TopSection sport = sections.get(2);
+        assertEquals("sport", sport.getSlug());
+        assertEquals(3, sport.getItems().size());
+        assertEquals(3001, sport.getItems().get(0).getTorrentId());
+        assertEquals(3003, sport.getItems().get(2).getTorrentId());
+    }
+
+    @Test
+    public void topPageWithoutTorrentSectionsReturnsEmpty() {
+        Document noTable = Jsoup.parse(
+                "<div id='index'><h2>No table</h2></div>", SELECTED_BASE + "/top");
+        assertTrue(RutorParser.parseTopSections(noTable, SELECTED_BASE).isEmpty());
+
+        Document noIndex = Jsoup.parse(
+                "<table><tr class='gai'><td>x</td></tr></table>", SELECTED_BASE + "/top");
+        assertTrue(RutorParser.parseTopSections(noIndex, SELECTED_BASE).isEmpty());
+    }
+
+    @Test
     public void detailFixtureParsesCleanDescriptionAndMetadata() throws Exception {
         Document document = Jsoup.parse(readFixture("details_page.html"),
                 OLD_BASE + "/torrent/1000");

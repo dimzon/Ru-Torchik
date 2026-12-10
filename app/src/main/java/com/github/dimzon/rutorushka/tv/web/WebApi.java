@@ -21,6 +21,7 @@ import com.github.dimzon.rutorushka.tv.data.TorrentStoreRepository;
 import com.github.dimzon.rutorushka.tv.data.WatchHistoryStore;
 import com.github.dimzon.rutorushka.tv.ui.RutorSection;
 import com.github.dimzon.rutorushka.tv.ui.SectionState;
+import com.github.dimzon.rutorushka.tv.ui.TopFeed;
 import com.github.dimzon.rutorushka.tv.utils.Constants;
 import com.github.dimzon.rutorushka.tv.web.dto.WebActionResponse;
 import com.github.dimzon.rutorushka.tv.web.dto.WebCategory;
@@ -196,6 +197,8 @@ final class WebApi {
                 kind = "favorites";
             } else if (section.isHistory()) {
                 kind = "history";
+            } else if (section.isTop()) {
+                kind = "top";
             } else {
                 kind = "category";
                 Integer id = section.getCategoryId();
@@ -352,6 +355,10 @@ final class WebApi {
                 }
                 items = category > 0 ? parser.getCategoryList(page, category, sort)
                         : new ArrayList<TorrentItem>();
+            } else if ("top".equals(kind)) {
+                items = page > 0 ? new ArrayList<TorrentItem>()
+                        : TopFeed.flatten(parser.getTopSections(),
+                                new SectionState(context).visibleSections());
             } else if ("search".equals(kind)) {
                 String query = param(params, "q", "").trim();
                 if (query.isEmpty()) {
@@ -376,7 +383,8 @@ final class WebApi {
         } catch (Exception exception) {
             return error(Status.OK, localizedError(exception));
         }
-        if (!searchCompleted && !"favorites".equals(kind) && !"history".equals(kind)) {
+        if (!searchCompleted && !"favorites".equals(kind) && !"history".equals(kind)
+                && !"top".equals(kind)) {
             hasMore = items.size() >= PAGE_SIZE;
         }
         return json(new WebListResponse(toWebItems(favoriteEnricher.enrich(items, false)),

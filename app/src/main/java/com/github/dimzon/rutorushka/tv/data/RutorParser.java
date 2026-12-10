@@ -2,6 +2,8 @@ package com.github.dimzon.rutorushka.tv.data;
 
 import android.util.Log;
 
+import androidx.annotation.Nullable;
+
 import com.github.dimzon.rutorushka.tv.R;
 import com.github.dimzon.rutorushka.tv.utils.Constants;
 
@@ -52,6 +54,7 @@ public class RutorParser {
     private static final String TAG = "RutorushkaParser";
     private static final String FALLBACK_BASE_URL = Constants.DEFAULT_BASE_URL;
     private static final int MAX_IPS_PER_MIRROR = 4;
+    private static final int TOP_SECTION_LIMIT = 10;
     private static final Object DIRECT_SOURCE_LOCK = new Object();
     private static final Set<String> UNAVAILABLE_DIRECT_BASE_URLS =
             Collections.synchronizedSet(new LinkedHashSet<String>());
@@ -139,6 +142,11 @@ public class RutorParser {
             throws IOException {
         return loadList(buildCategoryPath(page, categoryId, sort),
                 RutorException.Kind.LOAD_CATEGORY);
+    }
+
+    /** Loads the /top page grouped by its category headings. */
+    public List<TopSection> getTopSections() throws IOException {
+        return loadTopSections();
     }
 
     public List<TorrentItem> searchTorrents(String query) throws IOException {
@@ -278,6 +286,103 @@ public class RutorParser {
             }
         }
         return items;
+    }
+
+    /** One heading-delimited block of the /top page. */
+    public static final class TopSection {
+        @Nullable
+        private final String slug;
+        private final String title;
+        private final List<TorrentItem> items;
+
+        public TopSection(@Nullable String slug, String title, List<TorrentItem> items) {
+            this.slug = slug;
+            this.title = title == null ? "" : title;
+            this.items = Collections.unmodifiableList(new ArrayList<>(items));
+        }
+
+        /** Category route without slashes, for example {@code kino}; null for the 24h block. */
+        @Nullable
+        public String getSlug() {
+            return slug;
+        }
+
+        public String getTitle() {
+            return title;
+        }
+
+        public List<TorrentItem> getItems() {
+            return items;
+        }
+    }
+
+    /**
+     * Parses /top into its heading-delimited groups. Only the torrent tables are used;
+     * the page's news block and headings without rows are ignored.
+     */
+    static List<TopSection> parseTopSections(Document document, String baseUrl) {
+        Objects.requireNonNull(document, "document");
+        Document workingDocument = withBaseUri(document, baseUrl, null);
+        Element index = workingDocument.selectFirst("#index");
+        List<TopSection> sections = new ArrayList<>();
+        if (index == null) {
+            return sections;
+        }
+        for (Element heading : index.select("> h2")) {
+            Element table = nextTopTable(heading);
+            if (table == null) {
+                continue;
+            }
+            List<TorrentItem> items = new ArrayList<>();
+            for (Element row : table.select("tr.gai, tr.tum")) {
+                TorrentItem item = parseTorrentRow(row, workingDocument, baseUrl);
+                if (item != null) {
+                    items.add(item);
+                    if (items.size() == TOP_SECTION_LIMIT) {
+                        break;
+                    }
+                }
+            }
+            if (!items.isEmpty()) {
+                sections.add(new TopSection(topSlug(heading),
+                        heading.text().trim(), items));
+            }
+        }
+        return sections;
+    }
+
+    @Nullable
+    private static Element nextTopTable(Element heading) {
+        Element sibling = heading.nextElementSibling();
+        while (sibling != null && !"table".equals(sibling.tagName())
+                && !"h2".equals(sibling.tagName())) {
+            sibling = sibling.nextElementSibling();
+        }
+        return sibling != null && "table".equals(sibling.tagName()) ? sibling : null;
+    }
+
+    /** Extracts the category route from the heading link, e.g. /kino -> kino. */
+    @Nullable
+    private static String topSlug(Element heading) {
+        Element link = heading.selectFirst("a[href]");
+        if (link == null) {
+            return null;
+        }
+        String href = link.attr("href").trim();
+        int cut = href.indexOf('?');
+        if (cut >= 0) {
+            href = href.substring(0, cut);
+        }
+        cut = href.indexOf('#');
+        if (cut >= 0) {
+            href = href.substring(0, cut);
+        }
+        while (href.endsWith("/")) {
+            href = href.substring(0, href.length() - 1);
+        }
+        int slash = href.lastIndexOf('/');
+        String slug = slash >= 0 ? href.substring(slash + 1) : href;
+        return slug.isEmpty() ? null : slug;
     }
 
     public static TorrentDetails parseDetails(Document document, String baseUrl,
@@ -695,6 +800,28 @@ public class RutorParser {
             }
         }
         throw unavailable(lastError, errorKind);
+    }
+
+    private List<TopSection> loadTopSections() throws IOException {
+        IOException lastError = null;
+        String baseUrl = resolveDirectBaseUrl();
+        while (baseUrl != null) {
+            try {
+                Document document = connect(baseUrl + "/top", baseUrl,
+                        Constants.DIRECT_TIMEOUT_MS);
+                List<TopSection> sections = parseTopSections(document, baseUrl);
+                if (sections.isEmpty()) {
+                    // A challenge or a changed page must not silently look like an empty list.
+                    throw new IOException("Top page has no torrent sections");
+                }
+                return sections;
+            } catch (Exception exception) {
+                lastError = asIOException(exception);
+                forgetDirectSource(baseUrl);
+                baseUrl = resolveDirectBaseUrl();
+            }
+        }
+        throw unavailable(lastError, RutorException.Kind.LOAD_LIST);
     }
 
     /** Non-blocking: in-flight probes see the generation change and do not commit stale state. */

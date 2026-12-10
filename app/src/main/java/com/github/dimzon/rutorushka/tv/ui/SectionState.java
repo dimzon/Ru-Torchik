@@ -15,6 +15,8 @@ public final class SectionState {
     private static final String PREFS_UI = "main_ui";
     private static final String PREF_ORDER = "section_order";
     private static final String PREF_HIDDEN = "section_hidden";
+    private static final String PREF_REMEMBER_LAST = "remember_last_section";
+    private static final String PREF_LAST_SECTION = "last_section";
 
     private final SharedPreferences preferences;
     private final List<RutorSection> order = new ArrayList<>();
@@ -80,6 +82,27 @@ public final class SectionState {
         return true;
     }
 
+    public boolean remembersLastSection() {
+        return preferences.getBoolean(PREF_REMEMBER_LAST, false);
+    }
+
+    public void setRememberLastSection(boolean remember) {
+        preferences.edit().putBoolean(PREF_REMEMBER_LAST, remember).apply();
+    }
+
+    @Nullable
+    public RutorSection lastSection() {
+        return byName(preferences.getString(PREF_LAST_SECTION, ""));
+    }
+
+    /** Remembers the last content section; search and settings are not valid start tabs. */
+    public void setLastSection(@Nullable RutorSection section) {
+        if (section == null || section.isSearch() || section == RutorSection.SETTINGS) {
+            return;
+        }
+        preferences.edit().putString(PREF_LAST_SECTION, section.name()).apply();
+    }
+
     /** Starts a reorder session; changes are only persisted by {@link #commitMove()}. */
     void beginMove() {
         orderBeforeMove = new ArrayList<>(order);
@@ -141,6 +164,11 @@ public final class SectionState {
         for (RutorSection section : RutorSection.values()) {
             if (section == RutorSection.SETTINGS || section == RutorSection.HISTORY
                     || order.contains(section)) {
+                continue;
+            }
+            if (section == RutorSection.TOP) {
+                int favoritesIndex = order.indexOf(RutorSection.FAVORITES);
+                order.add(favoritesIndex >= 0 ? favoritesIndex + 1 : 0, section);
                 continue;
             }
             int historyIndex = order.indexOf(RutorSection.HISTORY);

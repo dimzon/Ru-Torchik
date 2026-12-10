@@ -5,6 +5,7 @@
     <string name="close">Закрыць</string>
     <string name="category_search">Пошук</string>
     <string name="category_favorites">Выбранае</string>
+    <string name="category_top">Папулярныя</string>
     <string name="category_kino">Фільмы</string>
     <string name="category_nashe_kino">Рускае кіно</string>
     <string name="category_seriali">Замежныя серыялы</string>
@@ -27,6 +28,9 @@
     <string name="voice_search_unavailable">Галасавы пошук недаступны на гэтай прыладзе</string>
     <string name="settings_button">Налады</string>
     <string name="settings_title">Налады</string>
+    <string name="behavior_title">Паводзіны</string>
+    <string name="settings_remember_section_title">Запамінаць апошні раздзел</string>
+    <string name="settings_remember_section_summary">Пры запуску адкрываць раздзел, на якім вы спыніліся</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">Шрыфт інтэрфейсу</string>
     <string name="font_system">Сістэмны</string>

@@ -85,6 +85,44 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
                 android:layout_marginBottom="6dp"
+                android:text="@string/behavior_title"
+                android:textColor="?attr/uiTextPrimary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/settings_remember_section_title"
+                    android:textColor="?attr/uiTextSecondary"
+                    android:textSize="16sp" />
+
+                <Switch
+                    android:id="@+id/settings_remember_section"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:focusable="true" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_remember_section_summary"
+                android:textColor="?attr/uiTextHint"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:layout_marginBottom="6dp"
                 android:text="@string/playback_title"
                 android:textColor="?attr/uiTextPrimary"
                 android:textSize="20sp"

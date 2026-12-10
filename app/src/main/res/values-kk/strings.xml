@@ -5,6 +5,7 @@
     <string name="close">Жабу</string>
     <string name="category_search">Іздеу</string>
     <string name="category_favorites">Таңдаулы</string>
+    <string name="category_top">Танымал</string>
     <string name="category_kino">Фильмдер</string>
     <string name="category_nashe_kino">Біздің кино</string>
     <string name="category_seriali">Шетелдік сериалдар</string>
@@ -27,6 +28,9 @@
     <string name="voice_search_unavailable">Бұл құрылғыда дауыстық іздеу қолжетімсіз</string>
     <string name="settings_button">Параметрлер</string>
     <string name="settings_title">Параметрлер</string>
+    <string name="behavior_title">Мінез-құлық</string>
+    <string name="settings_remember_section_title">Соңғы бөлімді есте сақтау</string>
+    <string name="settings_remember_section_summary">Іске қосылғанда тоқтаған бөліміңізді ашу</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">Интерфейс қарпі</string>
     <string name="font_system">Жүйелік</string>
