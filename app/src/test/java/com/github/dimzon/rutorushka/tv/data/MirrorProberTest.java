@@ -19,7 +19,6 @@ import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,18 +30,21 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.SSLHandshakeException;
 
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.Protocol;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
-import okio.Timeout;
-
 public class MirrorProberTest {
-    private static final ProbeConfig CONFIG = ProbeConfig.get();
-    private static final String CATALOG =
-            "<table><tr class='tum'><td><a href='/torrent/1'>Item</a></td></tr></table>";
+    private static final String CATALOG = "RUTOR_CATALOG";
+    private static final ProbeConfig CONFIG = ProbeConfig.builder()
+            .sni(Arrays.asList("a.test", "b.test", "c.test", "d.test"))
+            .httpHosts(Arrays.asList("a.test", "b.test"))
+            .order(Arrays.asList(DIRECT_TLS, KVN_TLS, PLAIN_HTTP))
+            .useJsonIps(true)
+            .useDnsIps(false)
+            .useDohIps(false)
+            .parallel(4)
+            .probeTimeoutMs(1000)
+            .totalDeadlineMs(3000)
+            .build();
+    private static final CatalogValidator VALIDATOR =
+            (body, url) -> body != null && body.contains(CATALOG);
 
     @Test(timeout = 10000)
     public void seedRunsWhileLookupWaitsAndEachDiscoveredAddressFansOutOnce() throws Exception {
@@ -52,93 +54,85 @@ public class MirrorProberTest {
         CountDownLatch dnsStarted = new CountDownLatch(1);
         CountDownLatch discoveredStarted = new CountDownLatch(1);
         AtomicBoolean lookupWasEarly = new AtomicBoolean();
-        List<MirrorProber.AddressSource> sources = Arrays.asList(
-                new MirrorProber.AddressSource("dns", calls -> {
+        List<DnsSource> sources = Arrays.asList(
+                dns("dns", () -> {
                     lookupWasEarly.set(seedStarted.getCount() != 0);
                     dnsStarted.countDown();
                     return Arrays.asList(seed, discovered, discovered);
                 }),
-                new MirrorProber.AddressSource("doh", calls -> {
+                dns("doh", () -> {
                     await(discoveredStarted);
                     return Arrays.asList(discovered, seed);
                 }));
-        Map<MirrorProber.Choice, AtomicInteger> attempts = new ConcurrentHashMap<>();
+        Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
         List<String> journal = new ArrayList<>();
 
-        MirrorProber.Choice choice = run(3000, seed, sources, (route, timeout, onStart) -> {
-            boolean fromSeed = route.address.equals(seed);
-            return new StubCall(route, () -> {
-                if (fromSeed) {
-                    seedStarted.countDown();
-                }
-                onStart.run();
-            }, call -> {
-                attempts.computeIfAbsent(route, ignored -> new AtomicInteger()).incrementAndGet();
-                if (fromSeed) {
-                    await(dnsStarted);
-                } else {
-                    discoveredStarted.countDown();
-                }
-                return response(call, 200, "<p>no catalog</p>");
-            });
-        }, journal);
+        MirrorProber.Choice choice = probe(null, sources, Collections.singletonList(seed),
+                true, journal, ProbeProgress.NONE, CancelToken.NONE, (request, onStart) -> {
+                    boolean fromSeed = request.address.equals(seed);
+                    if (fromSeed) {
+                        seedStarted.countDown();
+                    } else {
+                        discoveredStarted.countDown();
+                    }
+                    onStart.run();
+                    if (fromSeed) {
+                        await(dnsStarted);
+                    }
+                    String key = request.stage + "|" + request.url + "|" + request.address;
+                    attempts.computeIfAbsent(key, ignored -> new AtomicInteger())
+                            .incrementAndGet();
+                    return new ProbeResponse(200, "stub");
+                });
 
         assertNull(choice);
         assertFalse("lookup ran before the seed probe entered execute", lookupWasEarly.get());
         assertFalse(journal.stream().anyMatch(line -> line.contains("Lookup gate was not released")));
-        Map<String, Integer> namesByStage = new HashMap<>();
-        namesByStage.put(DIRECT_TLS, CONFIG.sni().size());
-        namesByStage.put(PLAIN_HTTP, CONFIG.httpHosts().size());
-        for (InetAddress address : Arrays.asList(seed, discovered)) {
-            for (Map.Entry<String, Integer> stage : namesByStage.entrySet()) {
-                assertEquals(stage.getValue().longValue(), attempts.entrySet().stream()
-                        .filter(entry -> entry.getKey().address.equals(address)
-                                && entry.getKey().stage.equals(stage.getKey())
-                                && entry.getValue().get() == 1)
-                        .count());
-            }
-        }
         assertEquals(2 * (CONFIG.sni().size() + CONFIG.httpHosts().size()), attempts.size());
+        for (AtomicInteger count : attempts.values()) {
+            assertEquals(1, count.get());
+        }
         assertTrue(journal.contains("pool doh -> 198.18.20.7,192.0.2.1"));
     }
 
     @Test(timeout = 10000)
     public void onlyAnEligibleDirectTlsFailureFeedsTheSamePairToKvn() throws Exception {
         InetAddress address = InetAddress.getByName("192.0.2.3");
-        String retryHost = CONFIG.sni().get(0);
-        List<MirrorProber.Choice> kvnAttempts = Collections.synchronizedList(new ArrayList<>());
+        List<String> kvnHosts = Collections.synchronizedList(new ArrayList<>());
+        List<String> journal = new ArrayList<>();
 
-        MirrorProber.Choice winner = run(3000, address, Collections.emptyList(),
-                (route, timeout, onStart) -> new StubCall(route, onStart, call -> {
-                    if (KVN_TLS.equals(route.stage)) {
-                        kvnAttempts.add(route);
-                        return response(call, 200, CATALOG);
+        MirrorProber.Choice winner = probe(null,
+                Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                true, journal, ProbeProgress.NONE, CancelToken.NONE, (request, onStart) -> {
+                    onStart.run();
+                    if (KVN_TLS.equals(request.stage)) {
+                        kvnHosts.add(hostOf(request.url));
+                        return new ProbeResponse(200, CATALOG);
                     }
-                    if (!DIRECT_TLS.equals(route.stage)) {
+                    if (!DIRECT_TLS.equals(request.stage)) {
                         throw new SocketException("Connection reset");
                     }
-                    if (route.host.equals(retryHost)) {
-                        // OkHttp marks its own call timeout as cancelled.
-                        call.cancel();
+                    String host = hostOf(request.url);
+                    if ("a.test".equals(host)) {
                         throw new InterruptedIOException("timeout");
                     }
-                    if (route.host.equals(CONFIG.sni().get(1))) {
-                        SSLHandshakeException error = new SSLHandshakeException("Certificate rejected");
+                    if ("b.test".equals(host)) {
+                        SSLHandshakeException error =
+                                new SSLHandshakeException("Certificate rejected");
                         error.initCause(new CertificateException());
                         throw error;
                     }
-                    if (route.host.equals(CONFIG.sni().get(2))) {
-                        call.cancel();
-                        throw new SocketException("Canceled");
+                    if ("c.test".equals(host)) {
+                        throw new IOException("plain failure");
                     }
-                    return response(call, 503, "<p>unavailable</p>");
-                }), new ArrayList<>());
+                    return new ProbeResponse(503, "unavailable");
+                });
 
         assertNotNull(winner);
         assertEquals(KVN_TLS, winner.stage);
-        assertEquals(retryHost, winner.host);
+        assertEquals("a.test", winner.host);
         assertEquals(address, winner.address);
-        assertEquals(Collections.singletonList(winner), kvnAttempts);
+        assertEquals(Collections.singletonList("a.test"), kvnHosts);
     }
 
     @Test(timeout = 10000)
@@ -146,22 +140,26 @@ public class MirrorProberTest {
         InetAddress seed = InetAddress.getByName("192.0.2.4");
         InetAddress late = InetAddress.getByName("192.0.2.5");
         CountDownLatch httpAccepted = new CountDownLatch(1);
-        List<MirrorProber.AddressSource> sources = Collections.singletonList(
-                new MirrorProber.AddressSource("late DNS", calls -> {
-                    await(httpAccepted);
-                    return Collections.singletonList(late);
-                }));
-        MirrorProber.Run run = new MirrorProber.Run(CONFIG, 3000, Collections.singletonList(seed),
-                sources, (route, timeout, onStart) -> new StubCall(route, onStart, call -> {
-                    boolean success = PLAIN_HTTP.equals(route.stage) || route.address.equals(late);
-                    return response(call, success ? 200 : 404, success ? CATALOG : "");
-                }), Collections.emptySet(), line -> {
+        List<DnsSource> sources = Collections.singletonList(dns("late DNS", () -> {
+            await(httpAccepted);
+            return Collections.singletonList(late);
+        }));
+
+        MirrorProber.Choice winner = probe(
+                line -> {
                     if (line.startsWith("OK " + PLAIN_HTTP)) {
                         httpAccepted.countDown();
                     }
+                },
+                sources, Collections.singletonList(seed), true,
+                new ArrayList<>(), ProbeProgress.NONE, CancelToken.NONE,
+                (request, onStart) -> {
+                    onStart.run();
+                    boolean success = PLAIN_HTTP.equals(request.stage)
+                            || request.address.equals(late);
+                    return new ProbeResponse(success ? 200 : 404,
+                            success ? CATALOG : "");
                 });
-
-        MirrorProber.Choice winner = run.probe();
 
         assertNotNull(winner);
         assertEquals(DIRECT_TLS, winner.stage);
@@ -169,41 +167,37 @@ public class MirrorProberTest {
     }
 
     @Test(timeout = 10000)
-    public void deadlineKeepsBestSuccessAndCancelsOnlyPendingCalls() throws Exception {
+    public void boundedRunKeepsBestSuccessAndStopsAtDeadline() throws Exception {
         InetAddress address = InetAddress.getByName("192.0.2.6");
         CountDownLatch unblock = new CountDownLatch(1);
         CountDownLatch finished = new CountDownLatch(1);
-        AtomicReference<StubCall> blocked = new AtomicReference<>();
         AtomicInteger active = new AtomicInteger();
         AtomicInteger peak = new AtomicInteger();
         List<String> journal = new ArrayList<>();
         try {
-            MirrorProber.Choice winner = run(1000, address, Collections.emptyList(),
-                    (route, timeout, onStart) -> new StubCall(route, onStart, call -> {
-                        int now = active.incrementAndGet();
-                        peak.accumulateAndGet(now, Math::max);
-                        try {
-                            if (DIRECT_TLS.equals(route.stage)) {
-                                blocked.compareAndSet(null, call);
-                                try {
-                                    unblock.await();
-                                } catch (InterruptedException ignored) {
-                                    // Simulate an operation that returns despite cancellation.
-                                } finally {
-                                    finished.countDown();
-                                }
+            MirrorProber.Choice winner = probe(null,
+                    Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                    false, journal, ProbeProgress.NONE, CancelToken.NONE,
+                    (request, onStart) -> {
+                        if (DIRECT_TLS.equals(request.stage)) {
+                            active.incrementAndGet();
+                            peak.accumulateAndGet(active.get(), Math::max);
+                            try {
+                                unblock.await();
+                            } catch (InterruptedException ignored) {
+                                // Simulate an operation that returns despite cancellation.
+                            } finally {
+                                active.decrementAndGet();
+                                finished.countDown();
                             }
-                            return response(call, 200, CATALOG);
-                        } finally {
-                            active.decrementAndGet();
                         }
-                    }), journal);
+                        onStart.run();
+                        return new ProbeResponse(200, CATALOG);
+                    });
 
             assertNotNull(winner);
             assertEquals(PLAIN_HTTP, winner.stage);
             assertTrue(peak.get() > 1 && peak.get() <= CONFIG.parallel());
-            assertNotNull(blocked.get());
-            assertTrue(blocked.get().isCanceled());
             assertTrue(journal.contains("mirror probe deadline reached"));
             assertTrue(journal.stream().anyMatch(line -> line.contains("direct_tls: INCOMPLETE")));
             assertFalse(journal.stream().anyMatch(line -> line.startsWith("OK " + DIRECT_TLS)));
@@ -213,12 +207,158 @@ public class MirrorProberTest {
         assertTrue(finished.await(1, TimeUnit.SECONDS));
     }
 
-    private static MirrorProber.Choice run(int deadlineMs, InetAddress seed,
-                                            List<MirrorProber.AddressSource> sources,
-                                            MirrorProber.ProbeCalls probeCalls,
-                                            List<String> journal) {
-        return new MirrorProber.Run(CONFIG, deadlineMs, Collections.singletonList(seed), sources,
-                probeCalls, Collections.emptySet(), journal::add).probe();
+    @Test(timeout = 10000)
+    public void unlimitedRunStopsAtFirstSuccessWithoutDeadline() throws Exception {
+        InetAddress address = InetAddress.getByName("192.0.2.7");
+        List<String> journal = new ArrayList<>();
+        MirrorProber.Choice winner = probe(null,
+                Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                true, journal, ProbeProgress.NONE, CancelToken.NONE, (request, onStart) -> {
+                    onStart.run();
+                    if (PLAIN_HTTP.equals(request.stage)) {
+                        return new ProbeResponse(200, CATALOG);
+                    }
+                    return new ProbeResponse(503, "unavailable");
+                });
+
+        assertNotNull(winner);
+        assertEquals(PLAIN_HTTP, winner.stage);
+        assertFalse(journal.contains("mirror probe deadline reached"));
+    }
+
+    @Test(timeout = 10000)
+    public void unlimitedRunExhaustsAllInputsWhenNothingWorks() throws Exception {
+        InetAddress address = InetAddress.getByName("192.0.2.8");
+        List<String> journal = new ArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        MirrorProber.Choice winner = probe(null,
+                Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                true, journal, ProbeProgress.NONE, CancelToken.NONE, (request, onStart) -> {
+                    onStart.run();
+                    attempts.incrementAndGet();
+                    return new ProbeResponse(503, "unavailable");
+                });
+
+        assertNull(winner);
+        assertEquals(CONFIG.sni().size() + CONFIG.httpHosts().size(), attempts.get());
+        assertFalse(journal.contains("mirror probe deadline reached"));
+    }
+
+    @Test(timeout = 10000)
+    public void cancelTokenStopsAnUnlimitedRun() throws Exception {
+        InetAddress address = InetAddress.getByName("192.0.2.9");
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicReference<MirrorProber.Choice> result = new AtomicReference<>();
+        Thread worker = new Thread(() -> result.set(probe(null,
+                Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                true, new ArrayList<>(), ProbeProgress.NONE, cancelled::get,
+                (request, onStart) -> {
+                    onStart.run();
+                    started.countDown();
+                    try {
+                        release.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return new ProbeResponse(200, "stub");
+                })), "mirror-prober-test");
+        worker.start();
+        try {
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            cancelled.set(true);
+            worker.join(3000);
+            assertFalse(worker.isAlive());
+            assertNull(result.get());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void progressReceivesCompletedAttempts() throws Exception {
+        InetAddress address = InetAddress.getByName("192.0.2.10");
+        AtomicInteger lastProgress = new AtomicInteger();
+        probe(null, Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                true, new ArrayList<>(), lastProgress::set, CancelToken.NONE,
+                (request, onStart) -> {
+                    onStart.run();
+                    return new ProbeResponse(503, "unavailable");
+                });
+        assertEquals(CONFIG.sni().size() + CONFIG.httpHosts().size(), lastProgress.get());
+    }
+
+    @Test(timeout = 10000)
+    public void verifyUsesTheCatalogValidator() throws Exception {
+        InetAddress address = InetAddress.getByName("192.0.2.11");
+        MirrorProber.Choice choice = new MirrorProber.Choice(
+                "https://a.test", address, DIRECT_TLS, "a.test");
+        MirrorProber good = new MirrorProber(env((request, onStart) -> {
+            onStart.run();
+            return new ProbeResponse(200, CATALOG);
+        }, Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                ProbeProgress.NONE, CancelToken.NONE, null));
+        MirrorProber bad = new MirrorProber(env((request, onStart) -> {
+            onStart.run();
+            return new ProbeResponse(200, "stub");
+        }, Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                ProbeProgress.NONE, CancelToken.NONE, null));
+        MirrorProber broken = new MirrorProber(env((request, onStart) -> {
+            throw new InterruptedIOException("timeout");
+        }, Collections.<DnsSource>emptyList(), Collections.singletonList(address),
+                ProbeProgress.NONE, CancelToken.NONE, null));
+
+        assertTrue(good.verify(choice, 1000));
+        assertFalse(bad.verify(choice, 1000));
+        assertFalse(broken.verify(choice, 1000));
+    }
+
+    private static MirrorProber.Choice probe(
+            NetworkClient.DiagnosticListener listener, List<DnsSource> sources,
+            List<InetAddress> seed, boolean unlimited, List<String> journal,
+            ProbeProgress progress, CancelToken cancel, MirrorProber.Transport transport) {
+        MirrorProber.Env env = new MirrorProber.Env(CONFIG, transport, VALIDATOR, sources,
+                () -> seed, System::nanoTime, cancel, progress,
+                listener != null ? listener : journal::add);
+        MirrorProber prober = new MirrorProber(env);
+        return unlimited
+                ? prober.probeUnlimited(Collections.<MirrorProber.Choice>emptySet())
+                : prober.probe(Collections.<MirrorProber.Choice>emptySet());
+    }
+
+    private static MirrorProber.Env env(MirrorProber.Transport transport,
+                                        List<DnsSource> sources, List<InetAddress> seed,
+                                        ProbeProgress progress, CancelToken cancel,
+                                        NetworkClient.DiagnosticListener listener) {
+        return new MirrorProber.Env(CONFIG, transport, VALIDATOR, sources,
+                () -> seed, System::nanoTime, cancel, progress, listener);
+    }
+
+    private interface Lookup {
+        List<InetAddress> resolve() throws IOException;
+    }
+
+    private static DnsSource dns(String label, Lookup lookup) {
+        return new DnsSource() {
+            @Override
+            public String label() {
+                return label;
+            }
+
+            @Override
+            public List<InetAddress> resolve() throws IOException {
+                return lookup.resolve();
+            }
+        };
+    }
+
+    private static String hostOf(String url) {
+        try {
+            return java.net.URI.create(url).getHost();
+        } catch (RuntimeException exception) {
+            return url;
+        }
     }
 
     private static void await(CountDownLatch latch) throws IOException {
@@ -229,44 +369,6 @@ public class MirrorProberTest {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IOException(exception);
-        }
-    }
-
-    private static Response response(Call call, int code, String html) {
-        return new Response.Builder().request(call.request()).protocol(Protocol.HTTP_1_1)
-                .code(code).message("test").body(ResponseBody.create(null, html)).build();
-    }
-
-    private interface Reply {
-        Response execute(StubCall call) throws IOException;
-    }
-
-    private static final class StubCall implements Call {
-        private final MirrorProber.Choice route;
-        private final Runnable onStart;
-        private final Reply reply;
-        private final AtomicBoolean canceled = new AtomicBoolean();
-        private volatile boolean executed;
-
-        StubCall(MirrorProber.Choice route, Runnable onStart, Reply reply) {
-            this.route = route;
-            this.onStart = onStart;
-            this.reply = reply;
-        }
-
-        @Override public Request request() { return new Request.Builder().url(route.baseUrl).build(); }
-        @Override public void enqueue(Callback callback) { throw new UnsupportedOperationException(); }
-        @Override public void cancel() { canceled.set(true); }
-        @Override public boolean isExecuted() { return executed; }
-        @Override public boolean isCanceled() { return canceled.get(); }
-        @Override public Timeout timeout() { return Timeout.NONE; }
-        @Override public Call clone() { return new StubCall(route, onStart, reply); }
-
-        @Override
-        public Response execute() throws IOException {
-            executed = true;
-            onStart.run();
-            return reply.execute(this);
         }
     }
 }

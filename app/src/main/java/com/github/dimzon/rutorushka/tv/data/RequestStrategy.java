@@ -49,7 +49,7 @@ final class KvnRequestStrategy implements RequestStrategy {
     @Override
     public Call newCall(Request request, int timeoutMs, String pinnedHost, InetAddress address) {
         OkHttpClient client = networkClient.kvnClient();
-        if (networkClient.currentConfig().proxyType != NetworkSettings.ProxyType.OFF) {
+        if (networkClient.currentConfig().mode != NetworkSettings.NetworkMode.OFF) {
             return NetworkClient.newCall(client, request, timeoutMs, pinnedHost, address);
         }
         // The local proxy resolves the host itself, so pinned addresses are ignored here.

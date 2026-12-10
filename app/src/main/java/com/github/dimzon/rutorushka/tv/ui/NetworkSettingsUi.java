@@ -23,14 +23,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Binds the single-page DNS, proxy, TLS, mirror and diagnostics settings UI. */
 final class NetworkSettingsUi {
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean DIAGNOSING = new AtomicBoolean(false);
+    private static final AtomicBoolean DIAGNOSIS_CANCEL = new AtomicBoolean(false);
+    private static volatile int diagnosisGeneration;
     private static final AtomicBoolean SENDING_REPORT = new AtomicBoolean(false);
     private static volatile DiagnosticLog lastLog;
+    private static volatile DiagnosticLog activeDiagnosisLog;
+    private static volatile Future<?> activeDiagnosisFuture;
     private static volatile boolean lastSuccess;
     private static volatile String lastVerdict = "";
     private static volatile String lastDetails = "";
@@ -55,8 +60,8 @@ final class NetworkSettingsUi {
         setText(binding.settingsCustomDnsPrimary, config.customDnsPrimary);
         setText(binding.settingsCustomDnsSecondary, config.customDnsSecondary);
         binding.settingsProxyTypeValue.setChoice(R.string.proxy_type,
-                proxyTypeLabel(context, config.proxyType));
-        binding.settingsProxyTypeValue.setTag(config.proxyType.name());
+                modeLabel(context, config.mode));
+        binding.settingsProxyTypeValue.setTag(config.mode.name());
         setText(binding.settingsProxyHost, config.proxyHost);
         setText(binding.settingsProxyPort, String.valueOf(config.proxyPort));
         setText(binding.settingsProxyUsername, config.proxyUsername);
@@ -68,8 +73,13 @@ final class NetworkSettingsUi {
 
         binding.settingsMirrorValue.setOnClickListener(v -> showMirrorChoice(fragment, binding));
         binding.settingsDnsValue.setOnClickListener(v -> showDnsChoice(fragment, binding));
-        binding.settingsProxyTypeValue.setOnClickListener(v -> showProxyTypeChoice(fragment, binding));
+        binding.settingsProxyTypeValue.setOnClickListener(v -> showModeChoice(fragment, binding));
         binding.settingsNetworkApply.setOnClickListener(v -> {
+            if (DIAGNOSING.get()) {
+                UiToast.show(context, context.getString(R.string.network_diagnostics_running),
+                        android.widget.Toast.LENGTH_SHORT);
+                return;
+            }
             NetworkSettings.Config candidate = read(binding);
             NetworkSettings.ValidationError error = NetworkSettings.validate(candidate);
             if (error != null) {
@@ -84,7 +94,13 @@ final class NetworkSettingsUi {
             UiToast.show(context, context.getString(R.string.network_settings_saved),
                     android.widget.Toast.LENGTH_SHORT);
         });
-        binding.settingsNetworkDiagnose.setOnClickListener(v -> diagnose(fragment, binding));
+        binding.settingsNetworkDiagnose.setOnClickListener(v -> {
+            if (DIAGNOSING.get()) {
+                cancelDiagnose(fragment, binding);
+            } else {
+                diagnose(fragment, binding);
+            }
+        });
         binding.settingsNetworkReportSend.setOnClickListener(
                 v -> requestReportSend(fragment, binding));
         binding.settingsNetworkReportExport.setOnClickListener(
@@ -106,6 +122,9 @@ final class NetworkSettingsUi {
         }
         binding.settingsNetworkReportSend.setEnabled(!SENDING_REPORT.get());
         binding.settingsNetworkReportSend.setAlpha(SENDING_REPORT.get() ? 0.6f : 1.0f);
+        binding.settingsNetworkDiagnose.setText(DIAGNOSING.get()
+                ? R.string.network_diagnose_cancel : R.string.network_diagnose);
+        binding.settingsNetworkDiagnose.setAlpha(1.0f);
         fragment.refreshSettingsFocusTargets();
     }
 
@@ -140,14 +159,14 @@ final class NetworkSettingsUi {
         });
     }
 
-    private static void showProxyTypeChoice(MainFragment fragment,
-                                            DialogSettingsBinding binding) {
-        NetworkSettings.ProxyType[] values = NetworkSettings.ProxyType.values();
+    private static void showModeChoice(MainFragment fragment,
+                                       DialogSettingsBinding binding) {
+        NetworkSettings.NetworkMode[] values = NetworkSettings.NetworkMode.values();
         List<Object> labels = new ArrayList<>();
-        for (NetworkSettings.ProxyType value : values) {
-            labels.add(proxyTypeLabel(fragment.requireContext(), value));
+        for (NetworkSettings.NetworkMode value : values) {
+            labels.add(modeLabel(fragment.requireContext(), value));
         }
-        NetworkSettings.ProxyType current = NetworkSettings.ProxyType.valueOf(
+        NetworkSettings.NetworkMode current = NetworkSettings.NetworkMode.valueOf(
                 binding.settingsProxyTypeValue.getTag().toString());
         int selected = indexOf(values, current);
         showChoice(fragment, R.string.proxy_type, labels, selected, which -> {
@@ -177,7 +196,7 @@ final class NetworkSettingsUi {
                         binding.settingsDnsValue.getTag().toString()))
                 .customDnsPrimary(text(binding.settingsCustomDnsPrimary))
                 .customDnsSecondary(text(binding.settingsCustomDnsSecondary))
-                .proxyType(NetworkSettings.ProxyType.valueOf(
+                .mode(NetworkSettings.NetworkMode.valueOf(
                         binding.settingsProxyTypeValue.getTag().toString()))
                 .proxyHost(text(binding.settingsProxyHost))
                 .proxyPort(port)
@@ -199,26 +218,33 @@ final class NetworkSettingsUi {
         if (!DIAGNOSING.compareAndSet(false, true)) {
             return;
         }
+        DIAGNOSIS_CANCEL.set(false);
+        final int generation = ++diagnosisGeneration;
         final DiagnosticLog log = new DiagnosticLog(context,
                 context.getString(R.string.network_diagnostics_log_title));
         log.line("source: candidate settings (not applied yet)");
+        activeDiagnosisLog = log;
         lastLog = null;
         lastSuccess = false;
         lastVerdict = "";
         lastDetails = "";
-        binding.settingsNetworkDiagnose.setAlpha(0.6f);
         binding.settingsNetworkStatus.setText(R.string.network_diagnostics_running);
         renderDiagnosticsState(fragment, binding);
-        EXECUTOR.execute(() -> {
+        activeDiagnosisFuture = EXECUTOR.submit(() -> {
             List<NetworkClient.DiagnosticResult> results;
             try {
-                results = NetworkClient.getInstance(context).diagnose(candidate, log::line);
+                results = NetworkClient.getInstance(context).diagnose(candidate, log::line,
+                        () -> DIAGNOSIS_CANCEL.get(),
+                        done -> postDiagnosisProgress(fragment, binding, generation, done));
             } catch (Throwable throwable) {
                 log.throwable("diagnostics crashed", throwable);
                 results = java.util.Collections.singletonList(
                         new NetworkClient.DiagnosticResult(
                                 context.getString(R.string.network_diagnostics_result),
                                 false, throwable.getClass().getSimpleName()));
+            }
+            if (generation != diagnosisGeneration || DIAGNOSIS_CANCEL.get()) {
+                return;
             }
             int successful = 0;
             for (NetworkClient.DiagnosticResult result : results) {
@@ -236,6 +262,8 @@ final class NetworkSettingsUi {
                     + " (" + successful + "/" + results.size() + ")");
             log.line("verdict: " + verdict);
 
+            activeDiagnosisLog = null;
+            activeDiagnosisFuture = null;
             lastLog = log;
             lastSuccess = success;
             lastVerdict = verdict;
@@ -247,14 +275,95 @@ final class NetworkSettingsUi {
                 return;
             }
             activity.runOnUiThread(() -> {
+                if (generation != diagnosisGeneration) {
+                    return;
+                }
                 DIAGNOSING.set(false);
-                binding.settingsNetworkDiagnose.setAlpha(1.0f);
                 if (!fragment.isAdded()) {
                     return;
                 }
                 renderDiagnosticsState(fragment, binding);
                 UiToast.show(context, verdict, android.widget.Toast.LENGTH_LONG);
             });
+        });
+    }
+
+    private static void postDiagnosisProgress(MainFragment fragment, DialogSettingsBinding binding,
+                                              int generation, int done) {
+        android.app.Activity activity = fragment.getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (!fragment.isAdded() || generation != diagnosisGeneration
+                    || !DIAGNOSING.get()) {
+                return;
+            }
+            binding.settingsNetworkStatus.setText(fragment.getString(
+                    R.string.network_diagnostics_progress, done));
+        });
+    }
+
+    private static void cancelDiagnose(MainFragment fragment, DialogSettingsBinding binding) {
+        if (!DIAGNOSING.get()) {
+            return;
+        }
+        DIAGNOSIS_CANCEL.set(true);
+        diagnosisGeneration++;
+        DIAGNOSING.set(false);
+        Future<?> future = activeDiagnosisFuture;
+        activeDiagnosisFuture = null;
+        if (future != null) {
+            future.cancel(true);
+        }
+        DiagnosticLog partial = activeDiagnosisLog;
+        activeDiagnosisLog = null;
+        if (partial != null) {
+            lastLog = partial;
+            lastSuccess = false;
+            lastVerdict = fragment.getString(R.string.network_diagnostics_cancelled);
+            lastDetails = fragment.getString(R.string.network_diagnostics_cancelled);
+        }
+        binding.settingsNetworkStatus.setText(R.string.network_diagnostics_cancelled);
+        renderDiagnosticsState(fragment, binding);
+    }
+
+    static boolean isDiagnosing() {
+        return DIAGNOSING.get();
+    }
+
+    static void showProblem(DialogSettingsBinding binding, int messageRes) {
+        if (binding == null) {
+            return;
+        }
+        if (messageRes == 0) {
+            binding.settingsNetworkProblem.setVisibility(View.GONE);
+            binding.settingsNetworkProblem.setText("");
+        } else {
+            binding.settingsNetworkProblem.setText(messageRes);
+            binding.settingsNetworkProblem.setVisibility(View.VISIBLE);
+        }
+    }
+
+    static void focusNetworkSection(DialogSettingsBinding binding) {
+        if (binding == null) {
+            return;
+        }
+        final NetworkSettings.Config config =
+                NetworkSettings.load(binding.getRoot().getContext());
+        binding.settingsScroll.post(() -> {
+            View target;
+            if (config.mode == NetworkSettings.NetworkMode.OFF) {
+                target = binding.settingsDnsValue;
+            } else if (config.mode == NetworkSettings.NetworkMode.DIRECT
+                    || !"auto".equalsIgnoreCase(config.preferredMirror)) {
+                target = binding.settingsMirrorValue;
+            } else {
+                target = binding.settingsProxyHost;
+            }
+            target.requestFocus();
+            binding.settingsScroll.post(() -> binding.settingsScroll.smoothScrollTo(
+                    0, binding.settingsNetworkHeader.getTop()));
         });
     }
 
@@ -419,9 +528,10 @@ final class NetworkSettingsUi {
     }
 
     private static void renderProxyFields(DialogSettingsBinding binding) {
-        NetworkSettings.ProxyType type = NetworkSettings.ProxyType.valueOf(
+        NetworkSettings.NetworkMode mode = NetworkSettings.NetworkMode.valueOf(
                 binding.settingsProxyTypeValue.getTag().toString());
-        boolean enabled = type != NetworkSettings.ProxyType.OFF;
+        boolean enabled = mode == NetworkSettings.NetworkMode.HTTP
+                || mode == NetworkSettings.NetworkMode.SOCKS;
         binding.settingsProxyFields.setVisibility(enabled ? View.VISIBLE : View.GONE);
         binding.settingsProxyTypeValue.setNextFocusDownId(enabled
                 ? R.id.settings_proxy_host : R.id.settings_tls_trust_all);
@@ -429,11 +539,12 @@ final class NetworkSettingsUi {
                 ? R.id.settings_proxy_password : R.id.settings_proxy_type_value);
     }
 
-    /** The mirror selector only makes sense when the user controls the route via a proxy. */
+    /** Automatic bypass owns route selection; direct/proxy modes expose the mirror list. */
     private static void renderMirrorField(DialogSettingsBinding binding) {
-        NetworkSettings.ProxyType type = NetworkSettings.ProxyType.valueOf(
+        NetworkSettings.NetworkMode mode = NetworkSettings.NetworkMode.valueOf(
                 binding.settingsProxyTypeValue.getTag().toString());
-        int visible = type == NetworkSettings.ProxyType.OFF ? View.GONE : View.VISIBLE;
+        int visible = mode == NetworkSettings.NetworkMode.OFF
+                ? View.GONE : View.VISIBLE;
         binding.settingsMirrorValue.setVisibility(visible);
     }
 
@@ -462,12 +573,14 @@ final class NetworkSettingsUi {
         }
     }
 
-    private static String proxyTypeLabel(Context context, NetworkSettings.ProxyType type) {
-        switch (type) {
+    private static String modeLabel(Context context, NetworkSettings.NetworkMode mode) {
+        switch (mode) {
             case OFF:
                 return context.getString(R.string.proxy_off);
             case SOCKS:
                 return context.getString(R.string.proxy_socks);
+            case DIRECT:
+                return context.getString(R.string.proxy_direct);
             case HTTP:
             default:
                 return context.getString(R.string.proxy_http);

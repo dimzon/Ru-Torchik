@@ -9,7 +9,6 @@ import com.github.dimzon.rutorushka.tv.kvn.KvnProxy;
 import com.github.dimzon.rutorushka.tv.kvn.TargetIps;
 import com.github.dimzon.rutorushka.tv.utils.Constants;
 
-import org.jsoup.Jsoup;
 import org.xbill.DNS.AAAARecord;
 import org.xbill.DNS.ARecord;
 import org.xbill.DNS.Lookup;
@@ -140,6 +139,7 @@ public final class NetworkClient implements Call.Factory {
             retireClient(previous);
         }
         RutorParser.resetSourceSelection();
+        new LastRoute(appContext).clear();
         RutorRequestFactory.reset();
     }
 
@@ -158,7 +158,7 @@ public final class NetworkClient implements Call.Factory {
             return cached;
         }
         NetworkSettings.Config config = currentConfig;
-        if (config.proxyType != NetworkSettings.ProxyType.OFF) {
+        if (config.mode != NetworkSettings.NetworkMode.OFF) {
             cached = currentClient;
         } else {
             cached = buildClient(config, true, true);
@@ -258,6 +258,25 @@ public final class NetworkClient implements Call.Factory {
         return builder.build().newCall(request);
     }
 
+    /**
+     * Route-aware call for non-mirror hosts (GitHub): optional address pin, optional KVN,
+     * redirects are followed manually by the caller so every hop can pick its own route.
+     */
+    static Call newRouteCall(OkHttpClient client, Context context, Request request,
+                             int timeoutMs, InetAddress address, boolean kvn) {
+        OkHttpClient.Builder builder = withTimeout(client, timeoutMs)
+                .followRedirects(false)
+                .followSslRedirects(false);
+        if (address != null) {
+            if (kvn) {
+                KvnProxy.pinTunnel(builder, context, request.url(), address);
+            } else {
+                pinDns(builder, client.dns(), request.url().host(), address);
+            }
+        }
+        return builder.build().newCall(request);
+    }
+
     private static boolean sameOrigin(HttpUrl origin, HttpUrl target) {
         return origin.scheme().equals(target.scheme()) && origin.host().equals(target.host())
                 && origin.port() == target.port();
@@ -334,75 +353,73 @@ public final class NetworkClient implements Call.Factory {
     /** Tests a candidate snapshot and journals every probed mirror. */
     public List<DiagnosticResult> diagnose(NetworkSettings.Config candidate,
                                            DiagnosticListener listener) {
-        List<DiagnosticResult> results = new ArrayList<DiagnosticResult>();
+        return diagnose(candidate, listener, CancelToken.NONE, ProbeProgress.NONE);
+    }
+
+    /** Tests a candidate snapshot with cooperative cancellation and live progress. */
+    public List<DiagnosticResult> diagnose(NetworkSettings.Config candidate,
+                                           DiagnosticListener listener,
+                                           CancelToken cancel,
+                                           ProbeProgress progress) {
         log(listener, "candidate config: " + describeConfig(candidate));
         NetworkSettings.ValidationError validationError = NetworkSettings.validate(candidate);
         if (validationError != null) {
             String detail = appContext.getString(validationError.messageRes);
             log(listener, "validation failed: " + detail);
-            for (String baseUrl : diagnosticBases()) {
-                results.add(new DiagnosticResult(hostOf(baseUrl), false, detail));
-            }
-            return results;
+            return Collections.singletonList(new DiagnosticResult(
+                    appContext.getString(R.string.network_diagnostics_result), false, detail));
         }
 
         OkHttpClient diagnosticClient = buildClient(candidate, false);
         try {
-            if (candidate.proxyType == NetworkSettings.ProxyType.OFF) {
-                log(listener, "automatic mirror probe: proxy is off");
-                MirrorProber.Choice choice = new MirrorProber(
-                        new MirrorNetwork(candidate, diagnosticClient), appContext, listener).probe();
-                String label = appContext.getString(R.string.network_diagnostics_result);
-                String detail = choice == null ? appContext.getString(R.string.network_no_mirror)
-                        : choice.toString();
-                return Collections.singletonList(new DiagnosticResult(label, choice != null, detail));
-            }
-            if (candidate.proxyType == NetworkSettings.ProxyType.SOCKS) {
+            MirrorNetwork network = new MirrorNetwork(candidate, diagnosticClient);
+            StartupNetworkCheck.PinnedProbe pinned = NetworkBootstrap.pinnedProbe(
+                    network, appContext, cancel, progress, listener);
+            StartupNetworkCheck.MirrorProbe mirror =
+                    NetworkBootstrap.mirrorProbe(diagnosticClient);
+            List<String> bases = RutorParser.orderedDirectBases(candidate,
+                    NetworkSettings.directBases(appContext));
+            boolean active = candidate.equals(currentConfig);
+            StartupNetworkCheck.RouteInstaller installer = active
+                    ? NetworkBootstrap.installer(currentClient)
+                    : StartupNetworkCheck.RouteInstaller.NONE;
+            RouteStore store = new LastRoute(appContext);
+            NetworkDiagnostics.Result result;
+            if (candidate.mode == NetworkSettings.NetworkMode.SOCKS) {
                 synchronized (SOCKS_AUTH_LOCK) {
-                    NetworkSettings.Config activeConfig = currentConfig;
+                    NetworkSettings.Config previous = currentConfig;
                     try {
                         updateSocksAuthentication(candidate);
-                        return diagnoseMirrors(diagnosticClient, candidate, listener);
+                        result = NetworkDiagnostics.run(candidate, active, pinned, mirror, bases,
+                                store, installer, ProbeConfig.get().probeTimeoutMs(),
+                                cancel, progress);
                     } finally {
-                        updateSocksAuthentication(activeConfig);
+                        updateSocksAuthentication(previous);
                     }
                 }
+            } else {
+                result = NetworkDiagnostics.run(candidate, active, pinned, mirror, bases,
+                        store, installer, ProbeConfig.get().probeTimeoutMs(), cancel, progress);
             }
-            return diagnoseMirrors(diagnosticClient, candidate, listener);
+            log(listener, "diagnostics result: " + result.status);
+            boolean success = result.status == NetworkDiagnostics.Status.SUCCESS;
+            String label = appContext.getString(R.string.network_diagnostics_result);
+            String detail;
+            if (success) {
+                detail = result.attempts.isEmpty() ? "" : result.attempts.get(0).detail;
+                detail = detail + " · " + appContext.getString(active
+                        ? R.string.network_diagnostics_saved
+                        : R.string.network_diagnostics_apply_to_save);
+            } else if (result.status == NetworkDiagnostics.Status.CANCELLED) {
+                detail = appContext.getString(R.string.network_diagnostics_cancelled);
+            } else {
+                detail = appContext.getString(R.string.network_no_mirror);
+            }
+            return Collections.singletonList(new DiagnosticResult(label, success, detail));
         } finally {
             diagnosticClient.dispatcher().executorService().shutdown();
             diagnosticClient.connectionPool().evictAll();
         }
-    }
-
-    private List<DiagnosticResult> diagnoseMirrors(OkHttpClient client,
-                                                    NetworkSettings.Config config,
-                                                    DiagnosticListener listener) {
-        List<DiagnosticResult> results = new ArrayList<DiagnosticResult>();
-        List<String> bases = diagnosticBases();
-        log(listener, "probes: " + bases.size());
-        for (String baseUrl : bases) {
-            results.add(diagnoseMirror(appContext, client, hostOf(baseUrl),
-                    probeUrl(baseUrl), config, listener));
-        }
-        return results;
-    }
-
-    /** Probes each mirror host once, keeping the first (HTTPS-preferred) entry per host. */
-    private List<String> diagnosticBases() {
-        List<String> bases = new ArrayList<String>();
-        Set<String> hosts = new HashSet<String>();
-        for (String baseUrl : NetworkSettings.directBases(appContext)) {
-            if (hosts.add(hostOf(baseUrl))) {
-                bases.add(baseUrl);
-            }
-        }
-        return bases;
-    }
-
-    private static String hostOf(String baseUrl) {
-        String host = parseHost(baseUrl);
-        return host == null || host.isEmpty() ? baseUrl : host;
     }
 
     /** Hosts explicitly listed with an http:// scheme in mirrors.json on the classpath. */
@@ -441,10 +458,9 @@ public final class NetworkClient implements Call.Factory {
         }
     }
 
-    private static String probeUrl(String baseUrl) {
-        String base = baseUrl.endsWith("/")
-                ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        return base + "/browse/0/1/0/2";
+    private static String hostOf(String baseUrl) {
+        String host = parseHost(baseUrl);
+        return host == null || host.isEmpty() ? baseUrl : host;
     }
 
     public static final class DiagnosticResult {
@@ -459,102 +475,10 @@ public final class NetworkClient implements Call.Factory {
         }
     }
 
-    private static DiagnosticResult diagnoseMirror(Context context, OkHttpClient client,
-                                                   String label, String url,
-                                                   NetworkSettings.Config config,
-                                                   DiagnosticListener listener) {
-        Request request = new Request.Builder()
-                .url(url)
-                .header("User-Agent", Constants.USER_AGENT)
-                .get()
-                .build();
-        String host = request.url().host();
-        try {
-            List<InetAddress> addresses = client.dns().lookup(host);
-            StringBuilder resolved = new StringBuilder();
-            for (InetAddress address : addresses) {
-                if (resolved.length() > 0) {
-                    resolved.append(',');
-                }
-                resolved.append(address.getHostAddress());
-            }
-            log(listener, "resolve " + host + " -> "
-                    + (resolved.length() == 0 ? "none" : resolved));
-        } catch (Exception exception) {
-            log(listener, "resolve " + host + " -> " + describeThrowable(exception));
-        }
-        log(listener, "GET " + url);
-        long startedAt = android.os.SystemClock.elapsedRealtime();
-        try (Response response = client.newCall(request).execute()) {
-            ResponseBody body = response.body();
-            String content = body == null ? "" : body.string();
-            long elapsed = android.os.SystemClock.elapsedRealtime() - startedAt;
-            log(listener, responseLabel(response) + " in " + elapsed + " ms");
-            if (!response.isSuccessful()) {
-                return new DiagnosticResult(label, false,
-                        "HTTP " + response.code());
-            }
-            boolean catalogFound = Jsoup.parse(content)
-                    .selectFirst("tr.gai, tr.tum") != null;
-            log(listener, catalogFound ? "catalog markers found" : "no catalog rows");
-            return new DiagnosticResult(label, catalogFound,
-                    catalogFound ? context.getString(R.string.diag_catalog_ok)
-                            : context.getString(R.string.diag_no_catalog_rows));
-        } catch (Exception exception) {
-            long elapsed = android.os.SystemClock.elapsedRealtime() - startedAt;
-            log(listener, "failed in " + elapsed + " ms: "
-                    + redact(describeThrowable(exception), config));
-            return new DiagnosticResult(label, false,
-                    redact(exceptionMessage(context, exception), config));
-        }
-    }
-
-    private static String responseLabel(Response response) {
-        StringBuilder label = new StringBuilder("HTTP ");
-        label.append(response.code()).append(' ').append(response.protocol());
-        label.append(" url=").append(response.request().url());
-        if (response.priorResponse() != null) {
-            label.append(" redirects=");
-            Response prior = response.priorResponse();
-            int count = 0;
-            while (prior != null && count < 5) {
-                if (count > 0) {
-                    label.append("->");
-                }
-                label.append(prior.code());
-                prior = prior.priorResponse();
-                count++;
-            }
-        }
-        if (response.handshake() != null) {
-            label.append(" tls=").append(response.handshake().tlsVersion())
-                    .append('/').append(response.handshake().cipherSuite());
-        }
-        return label.toString();
-    }
-
     private static void log(DiagnosticListener listener, String message) {
         if (listener != null) {
             listener.onDiagnosticLog(message);
         }
-    }
-
-    private static String describeThrowable(Throwable throwable) {
-        StringBuilder result = new StringBuilder(throwable.getClass().getSimpleName());
-        if (throwable.getMessage() != null && !throwable.getMessage().trim().isEmpty()) {
-            result.append(": ").append(throwable.getMessage());
-        }
-        Throwable cause = throwable.getCause();
-        int depth = 0;
-        while (cause != null && cause != throwable && depth < 3) {
-            result.append(" <- ").append(cause.getClass().getSimpleName());
-            if (cause.getMessage() != null && !cause.getMessage().trim().isEmpty()) {
-                result.append(": ").append(cause.getMessage());
-            }
-            cause = cause.getCause();
-            depth++;
-        }
-        return result.toString();
     }
 
     private static String describeConfig(NetworkSettings.Config config) {
@@ -567,8 +491,9 @@ public final class NetworkClient implements Call.Factory {
                 result.append(',').append(config.customDnsSecondary);
             }
         }
-        result.append(" proxy=").append(config.proxyType);
-        if (config.proxyType != NetworkSettings.ProxyType.OFF) {
+        result.append(" mode=").append(config.mode);
+        if (config.mode == NetworkSettings.NetworkMode.HTTP
+                || config.mode == NetworkSettings.NetworkMode.SOCKS) {
             result.append(" host=").append(config.proxyHost)
                     .append(':').append(config.proxyPort)
                     .append(" auth=").append(!config.proxyUsername.isEmpty()
@@ -590,7 +515,7 @@ public final class NetworkClient implements Call.Factory {
                                      boolean forceKvn) {
         Set<String> allowedCleartextHosts =
                 cleartextHosts(NetworkSettings.directBases(appContext));
-        boolean kvnEnabled = forceKvn && config.proxyType == NetworkSettings.ProxyType.OFF;
+        boolean kvnEnabled = forceKvn && config.mode == NetworkSettings.NetworkMode.OFF;
         TargetIps kvnTargets = new TargetIps();
         if (kvnEnabled) {
             this.kvnTargets = kvnTargets;
@@ -620,7 +545,7 @@ public final class NetworkClient implements Call.Factory {
         // A socket factory cannot do this on Android (Conscrypt writes straight
         // to the file descriptor), and it breaks the TLS handshake there.
 
-        if (config.proxyType == NetworkSettings.ProxyType.HTTP
+        if (config.mode == NetworkSettings.NetworkMode.HTTP
                 && hasProxyCredentials(config)) {
             builder.proxyAuthenticator((route, response) -> {
                 if (response.code() != 407 || route.proxy() == null
@@ -698,10 +623,11 @@ public final class NetworkClient implements Call.Factory {
     }
 
     private static Proxy proxyFor(NetworkSettings.Config config) {
-        if (config.proxyType == NetworkSettings.ProxyType.OFF) {
+        if (config.mode == NetworkSettings.NetworkMode.OFF
+                || config.mode == NetworkSettings.NetworkMode.DIRECT) {
             return Proxy.NO_PROXY;
         }
-        return new Proxy(config.proxyType == NetworkSettings.ProxyType.HTTP
+        return new Proxy(config.mode == NetworkSettings.NetworkMode.HTTP
                         ? Proxy.Type.HTTP : Proxy.Type.SOCKS,
                 InetSocketAddress.createUnresolved(config.proxyHost.trim(), config.proxyPort));
     }
@@ -820,7 +746,7 @@ public final class NetworkClient implements Call.Factory {
 
     private static void updateSocksAuthentication(NetworkSettings.Config config) {
         synchronized (SOCKS_AUTH_LOCK) {
-            boolean credentialsPresent = config.proxyType == NetworkSettings.ProxyType.SOCKS
+            boolean credentialsPresent = config.mode == NetworkSettings.NetworkMode.SOCKS
                     && hasProxyCredentials(config);
             if (credentialsPresent) {
                 installedSocksAuthenticator = new SocksAuthenticator(config);
@@ -1013,27 +939,4 @@ public final class NetworkClient implements Call.Factory {
         }, RETIRE_DELAY_SECONDS, TimeUnit.SECONDS);
     }
 
-    private static String exceptionMessage(Context context, Exception exception) {
-        Throwable current = exception;
-        for (int depth = 0; current != null && depth < 5; depth++) {
-            String message = current.getMessage();
-            if (message != null && !message.trim().isEmpty()) {
-                return message;
-            }
-            current = current.getCause();
-        }
-        return current == null ? context.getString(R.string.diag_network_error)
-                : current.getClass().getSimpleName();
-    }
-
-    private static String redact(String message, NetworkSettings.Config config) {
-        String result = message;
-        if (!config.proxyUsername.isEmpty()) {
-            result = result.replace(config.proxyUsername, "[credentials]");
-        }
-        if (!config.proxyPassword.isEmpty()) {
-            result = result.replace(config.proxyPassword, "[credentials]");
-        }
-        return result;
-    }
 }

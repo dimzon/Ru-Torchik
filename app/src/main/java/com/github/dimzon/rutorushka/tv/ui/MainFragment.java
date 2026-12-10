@@ -5,6 +5,7 @@ import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -13,10 +14,12 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -46,8 +49,15 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.github.dimzon.rutorushka.tv.BuildConfig;
 import com.github.dimzon.rutorushka.tv.R;
+import com.github.dimzon.rutorushka.tv.data.CrashReporter;
+import com.github.dimzon.rutorushka.tv.data.DiagnosticLog;
 import com.github.dimzon.rutorushka.tv.data.FavoriteEnricher;
 import com.github.dimzon.rutorushka.tv.data.FavoritesStore;
+import com.github.dimzon.rutorushka.tv.data.GithubAccess;
+import com.github.dimzon.rutorushka.tv.data.NetworkBootstrap;
+import com.github.dimzon.rutorushka.tv.data.NetworkClient;
+import com.github.dimzon.rutorushka.tv.data.NetworkSettings;
+import com.github.dimzon.rutorushka.tv.data.StartupNetworkCheck;
 import com.github.dimzon.rutorushka.tv.tv.HomeChannelsManager;
 import com.github.dimzon.rutorushka.tv.data.RecentlyOpenedStore;
 import com.github.dimzon.rutorushka.tv.data.PlaybackSettings;
@@ -74,7 +84,9 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainFragment extends Fragment {
     private static final int LOAD_MORE_THRESHOLD = 3;
@@ -84,6 +96,10 @@ public final class MainFragment extends Fragment {
     private static final String STATE_SECTION = "section";
     private static final String STATE_QUERY = "query";
     private static final String STATE_SETTINGS = "settings";
+    private static final String STATE_STARTUP = "startup";
+    private static final String STATE_PROBLEM = "network_problem";
+    private static final String STATE_PROBLEM_MODE = "network_problem_mode";
+    private static final String TAG = "RutorushkaMain";
     private static final TorrentSort[] SORTS = {
             TorrentSort.SEEDERS, TorrentSort.NEWEST_DESC, TorrentSort.NEWEST_ASC,
             TorrentSort.LEECHERS, TorrentSort.SIZE_DESC, TorrentSort.SIZE_ASC
@@ -186,6 +202,28 @@ public final class MainFragment extends Fragment {
     private TextView updateBlockMessage;
     private int updateDownloadPercent = -1;
     private String updateStatusDetail = "";
+    @Nullable
+    private DiagnosticLog updateLog;
+
+    private enum StartupState { IDLE, RUNNING, READY, FAILED }
+
+    private enum ProblemBanner { NONE, GATE, RUNTIME }
+
+    private StartupState startupState = StartupState.IDLE;
+    private final AtomicBoolean startupCancel = new AtomicBoolean();
+    @Nullable
+    private Future<?> startupFuture;
+    @Nullable
+    private ObjectAnimator startupLoadingAnimator;
+    @Nullable
+    private Runnable startupTicker;
+    private int startupGeneration;
+    private long startupStartedAt;
+    private int startupProgress;
+    private int startupStatusRes = R.string.startup_network_message;
+    private boolean networkReady;
+    private ProblemBanner problemBanner = ProblemBanner.NONE;
+    private int problemMessageRes;
 
     private RutorSection currentSection = RutorSection.KINO;
     private int nextPage = 1;
@@ -301,24 +339,397 @@ public final class MainFragment extends Fragment {
             if (binding == null) {
                 return;
             }
-            if (savedInstanceState == null && !currentSection.isSearch()) {
-                focusCategory(currentSection);
+            categoryFocusEnabled = true;
+            if (categoryAdapter != null) {
+                categoryAdapter.setFocusSelectionEnabled(true);
             }
-            binding.categoryList.post(() -> {
-                if (binding == null) {
-                    return;
-                }
-                categoryFocusEnabled = true;
-                if (categoryAdapter != null) {
-                    categoryAdapter.setFocusSelectionEnabled(true);
-                }
-            });
         });
         homeChannelsManager.syncAsync();
-        loadSection(currentSection, false);
+        if (savedInstanceState == null) {
+            startStartupCheck();
+        } else {
+            StartupState restored = startupStateFrom(savedInstanceState.getString(STATE_STARTUP));
+            if (restored == StartupState.READY && RutorParser.hasSelectedRoute()) {
+                startupState = StartupState.READY;
+                networkReady = true;
+                showMainPanels();
+                binding.categoryList.post(() -> {
+                    if (binding != null && !currentSection.isSearch()) {
+                        focusCategory(currentSection);
+                    }
+                });
+                loadSection(currentSection, false);
+            } else if (restored == StartupState.FAILED) {
+                startupState = StartupState.FAILED;
+                networkReady = false;
+                showMainPanels();
+                int problem = savedInstanceState.getInt(
+                        STATE_PROBLEM, R.string.network_problem_no_mirror);
+                ProblemBanner mode = "RUNTIME".equals(
+                        savedInstanceState.getString(STATE_PROBLEM_MODE))
+                        ? ProblemBanner.RUNTIME : ProblemBanner.GATE;
+                showNetworkProblemBanner(problem, mode, false);
+                loadLocalIfNeeded();
+            } else {
+                startStartupCheck();
+            }
+        }
         if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_SETTINGS, false)) {
             binding.getRoot().post(() -> showSettingsPanel(true));
         }
+    }
+
+    private static StartupState startupStateFrom(String value) {
+        if (value == null) {
+            return StartupState.IDLE;
+        }
+        try {
+            return StartupState.valueOf(value);
+        } catch (IllegalArgumentException exception) {
+            return StartupState.IDLE;
+        }
+    }
+
+    private void startStartupCheck() {
+        if (!viewReady || binding == null || startupState == StartupState.RUNNING) {
+            return;
+        }
+        startupCancel.set(false);
+        startupState = StartupState.RUNNING;
+        networkReady = false;
+        startupProgress = 0;
+        startupStatusRes = R.string.startup_network_message;
+        startupStartedAt = SystemClock.elapsedRealtime();
+        final int generation = ++startupGeneration;
+        showStartupOverlay();
+        final Context context = requireContext().getApplicationContext();
+        final NetworkClient client = NetworkClient.getInstance(context);
+        try {
+            startupFuture = executor.submit(() -> {
+                StartupNetworkCheck.Result result;
+                try {
+                    result = NetworkBootstrap.run(context, client,
+                            () -> startupCancel.get(),
+                            done -> postStartupProgress(generation, done),
+                            phase -> postStartupPhase(generation, phase));
+                } catch (Throwable throwable) {
+                    Log.e(TAG, "startup network check failed", throwable);
+                    result = null;
+                }
+                postStartupResult(generation, result);
+            });
+        } catch (RejectedExecutionException ignored) {
+            // The fragment is already being destroyed.
+        }
+    }
+
+    private void showStartupOverlay() {
+        if (binding == null) {
+            return;
+        }
+        binding.categoryPanel.setVisibility(View.GONE);
+        binding.contentPanel.setVisibility(View.GONE);
+        binding.startupCheckPanel.setVisibility(View.VISIBLE);
+        binding.startupCheckStatus.setText(startupStatusRes);
+        binding.startupCheckCancel.setOnClickListener(
+                v -> cancelStartupAndOpenSettings());
+        startStartupAnimation();
+        scheduleStartupTicker();
+        binding.startupCheckCancel.requestFocus();
+    }
+
+    private void hideStartupOverlay() {
+        stopStartupAnimation();
+        stopStartupTicker();
+        if (binding == null) {
+            return;
+        }
+        binding.startupCheckPanel.setVisibility(View.GONE);
+        showMainPanels();
+    }
+
+    private void showMainPanels() {
+        if (binding == null) {
+            return;
+        }
+        binding.categoryPanel.setVisibility(View.VISIBLE);
+        binding.contentPanel.setVisibility(View.VISIBLE);
+    }
+
+    private void startStartupAnimation() {
+        if (binding == null) {
+            return;
+        }
+        stopStartupAnimation();
+        startupLoadingAnimator = ObjectAnimator.ofFloat(
+                binding.startupCheckIcon, View.ROTATION, 0f, 360f);
+        startupLoadingAnimator.setDuration(1800);
+        startupLoadingAnimator.setInterpolator(new LinearInterpolator());
+        startupLoadingAnimator.setRepeatCount(ObjectAnimator.INFINITE);
+        startupLoadingAnimator.start();
+    }
+
+    private void stopStartupAnimation() {
+        if (startupLoadingAnimator != null) {
+            startupLoadingAnimator.cancel();
+            startupLoadingAnimator = null;
+        }
+    }
+
+    private void scheduleStartupTicker() {
+        if (binding == null) {
+            return;
+        }
+        stopStartupTicker();
+        startupTicker = new Runnable() {
+            @Override
+            public void run() {
+                if (binding == null || startupState != StartupState.RUNNING) {
+                    return;
+                }
+                long elapsed = (SystemClock.elapsedRealtime() - startupStartedAt) / 1000;
+                if (startupProgress > 0) {
+                    binding.startupCheckStatus.setText(getString(
+                            R.string.startup_network_progress, startupProgress, elapsed));
+                } else {
+                    binding.startupCheckStatus.setText(startupStatusRes);
+                }
+                binding.getRoot().postDelayed(this, 1000);
+            }
+        };
+        binding.getRoot().postDelayed(startupTicker, 1000);
+    }
+
+    private void stopStartupTicker() {
+        if (binding != null && startupTicker != null) {
+            binding.getRoot().removeCallbacks(startupTicker);
+        }
+        startupTicker = null;
+    }
+
+    private void postStartupPhase(int generation, StartupNetworkCheck.Phase phase) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (generation != startupGeneration || startupState != StartupState.RUNNING) {
+                return;
+            }
+            switch (phase) {
+                case SAVED:
+                    startupStatusRes = R.string.startup_network_saved;
+                    break;
+                case SEARCH:
+                    startupStatusRes = R.string.startup_network_search;
+                    break;
+                case DIRECT:
+                    startupStatusRes = R.string.startup_network_direct;
+                    break;
+                case PROXY:
+                    startupStatusRes = R.string.startup_network_proxy;
+                    break;
+            }
+            if (startupProgress == 0 && binding != null) {
+                binding.startupCheckStatus.setText(startupStatusRes);
+            }
+        });
+    }
+
+    private void postStartupProgress(int generation, int done) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (generation == startupGeneration && startupState == StartupState.RUNNING) {
+                startupProgress = done;
+            }
+        });
+    }
+
+    private void postStartupResult(int generation, @Nullable StartupNetworkCheck.Result result) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (generation != startupGeneration || startupState != StartupState.RUNNING) {
+                return;
+            }
+            startupFuture = null;
+            hideStartupOverlay();
+            StartupNetworkCheck.Result value = result == null
+                    ? StartupNetworkCheck.Result.NO_MIRROR : result;
+            if (value == StartupNetworkCheck.Result.READY) {
+                startupState = StartupState.READY;
+                networkReady = true;
+                hideNetworkProblemBanner();
+                showMainPanels();
+                binding.categoryList.post(() -> {
+                    if (binding != null && startupState == StartupState.READY
+                            && !settingsVisible && !currentSection.isSearch()) {
+                        focusCategory(currentSection);
+                    }
+                });
+                loadSection(currentSection, false);
+                return;
+            }
+            startupState = StartupState.FAILED;
+            networkReady = false;
+            showMainPanels();
+            if (value == StartupNetworkCheck.Result.CANCELLED) {
+                showNetworkProblemBanner(R.string.network_problem_interrupted,
+                        ProblemBanner.GATE, false);
+                openNetworkSettings(R.string.network_problem_interrupted);
+                return;
+            }
+            int problem;
+            boolean auto = false;
+            if (value == StartupNetworkCheck.Result.PROXY_UNREACHABLE) {
+                problem = R.string.network_problem_proxy;
+            } else if (value == StartupNetworkCheck.Result.DIRECT_UNREACHABLE) {
+                problem = R.string.network_problem_direct;
+            } else if (value == StartupNetworkCheck.Result.MIRROR_UNREACHABLE) {
+                problem = R.string.network_problem_mirror;
+                auto = true;
+            } else {
+                problem = R.string.network_problem_no_mirror;
+            }
+            showNetworkProblemBanner(problem, ProblemBanner.GATE, auto);
+            loadLocalIfNeeded();
+        });
+    }
+
+    private void cancelStartupAndOpenSettings() {
+        if (startupState != StartupState.RUNNING) {
+            return;
+        }
+        startupCancel.set(true);
+        startupGeneration++;
+        Future<?> future = startupFuture;
+        startupFuture = null;
+        if (future != null) {
+            future.cancel(true);
+        }
+        startupState = StartupState.FAILED;
+        networkReady = false;
+        hideStartupOverlay();
+        showMainPanels();
+        showNetworkProblemBanner(R.string.network_problem_interrupted,
+                ProblemBanner.GATE, false);
+        loadLocalIfNeeded();
+        openNetworkSettings(R.string.network_problem_interrupted);
+    }
+
+    private void loadLocalIfNeeded() {
+        if (currentSection.isFavorites() || currentSection.isHistory()) {
+            loadSection(currentSection, false);
+        } else {
+            showEmptyState(R.string.sources_unavailable);
+        }
+    }
+
+    private void onNetworkSettingsApplied() {
+        if (settingsVisible) {
+            hideSettingsPanel(false);
+        }
+        hideNetworkProblemBanner();
+        networkReady = false;
+        startupState = StartupState.IDLE;
+        startStartupCheck();
+    }
+
+    private void openNetworkSettings(int problemRes) {
+        if (!viewReady || binding == null) {
+            return;
+        }
+        // The contextual problem banner inside settings replaces the main one while open.
+        binding.networkProblemBanner.setVisibility(View.GONE);
+        showSettingsPanel(true);
+        binding.settingsPanel.post(() -> {
+            if (settingsBinding == null || !isAdded()) {
+                return;
+            }
+            NetworkSettingsUi.showProblem(settingsBinding, problemRes);
+            NetworkSettingsUi.focusNetworkSection(settingsBinding);
+        });
+    }
+
+    private void showNetworkProblemBanner(int messageRes, ProblemBanner mode,
+                                          boolean autoVisible) {
+        if (binding == null) {
+            return;
+        }
+        if (settingsVisible) {
+            NetworkSettingsUi.showProblem(settingsBinding, messageRes);
+            return;
+        }
+        problemBanner = mode;
+        problemMessageRes = messageRes;
+        binding.networkProblemText.setText(messageRes);
+        binding.networkProblemRetry.setText(mode == ProblemBanner.GATE
+                ? R.string.network_problem_retry : R.string.runtime_retry);
+        binding.networkProblemRetry.setVisibility(
+                mode == ProblemBanner.RUNTIME && !networkReady ? View.GONE : View.VISIBLE);
+        binding.networkProblemRetry.setOnClickListener(v -> {
+            hideNetworkProblemBanner();
+            if (mode == ProblemBanner.GATE) {
+                startStartupCheck();
+            } else {
+                loadSection(currentSection, false);
+            }
+        });
+        binding.networkProblemCheck.setVisibility(
+                mode == ProblemBanner.RUNTIME ? View.VISIBLE : View.GONE);
+        binding.networkProblemCheck.setOnClickListener(v -> {
+            hideNetworkProblemBanner();
+            startStartupCheck();
+        });
+        binding.networkProblemSettings.setOnClickListener(
+                v -> openNetworkSettings(problemMessageRes));
+        binding.networkProblemAuto.setVisibility(autoVisible ? View.VISIBLE : View.GONE);
+        binding.networkProblemAuto.setOnClickListener(v -> switchToAutoMirror());
+        binding.networkProblemBanner.setVisibility(View.VISIBLE);
+        final View first = binding.networkProblemRetry.getVisibility() == View.VISIBLE
+                ? binding.networkProblemRetry : binding.networkProblemCheck;
+        binding.categoryList.setNextFocusRightId(first.getId());
+        requestProblemFocus(first, 0);
+    }
+
+    private void requestProblemFocus(View target, int attempt) {
+        if (binding == null || settingsVisible || problemBanner == ProblemBanner.NONE) {
+            return;
+        }
+        if (target.requestFocus()) {
+            return;
+        }
+        if (attempt >= 5) {
+            binding.networkProblemSettings.requestFocus();
+            return;
+        }
+        binding.getRoot().postDelayed(
+                () -> requestProblemFocus(target, attempt + 1), 200);
+    }
+
+    private void hideNetworkProblemBanner() {
+        problemBanner = ProblemBanner.NONE;
+        problemMessageRes = 0;
+        if (binding != null) {
+            binding.networkProblemBanner.setVisibility(View.GONE);
+            binding.categoryList.setNextFocusRightId(R.id.torrent_list);
+        }
+    }
+
+    private void switchToAutoMirror() {
+        Context context = requireContext();
+        NetworkSettings.Config config = NetworkSettings.load(context).toBuilder()
+                .preferredMirror("auto")
+                .build();
+        NetworkSettings.save(context, config);
+        NetworkClient.getInstance(context).reload();
+        hideNetworkProblemBanner();
+        startStartupCheck();
     }
 
     private void setupViews() {
@@ -421,6 +832,10 @@ public final class MainFragment extends Fragment {
     boolean handleBackPressed() {
         if (binding == null) {
             return false;
+        }
+        if (startupState == StartupState.RUNNING) {
+            cancelStartupAndOpenSettings();
+            return true;
         }
         if (sectionMoveMode) {
             cancelSectionMove();
@@ -1158,6 +1573,7 @@ public final class MainFragment extends Fragment {
                     }
                 }
             });
+            hideNetworkProblemBanner();
             showEmptyState(results.isEmpty()
                     ? (section.isSearch() ? R.string.search_empty_results : R.string.no_torrents)
                     : 0);
@@ -1185,6 +1601,8 @@ public final class MainFragment extends Fragment {
                 showToast(R.string.local_store_error);
             } else {
                 showEmptyState(R.string.sources_unavailable);
+                showNetworkProblemBanner(R.string.runtime_connection_lost,
+                        ProblemBanner.RUNTIME, false);
                 showToast(userMessage(requireContext(), exception));
             }
         });
@@ -1620,6 +2038,7 @@ public final class MainFragment extends Fragment {
             buildSettingsPanel();
         }
         refreshSettingsPanel();
+        NetworkSettingsUi.showProblem(settingsBinding, 0);
 
         settingsVisible = true;
         torrentVisibilityBeforeSettings = binding.torrentList.getVisibility();
@@ -1721,8 +2140,7 @@ public final class MainFragment extends Fragment {
         dialogBinding.settingsPreferTorrserve.setOnCheckedChangeListener((button, checked) ->
                 PlaybackSettings.setPreferTorrServe(requireContext(), checked));
 
-        NetworkSettingsUi.bind(this, dialogBinding, () -> {
-        });
+        NetworkSettingsUi.bind(this, dialogBinding, this::onNetworkSettingsApplied);
         WebRemoteSettingsUi.bind(this, dialogBinding,
                 () -> updateSettingsFocusTargets(dialogBinding));
 
@@ -1785,6 +2203,8 @@ public final class MainFragment extends Fragment {
 
         dialogBinding.settingsUpdateCheck.setOnClickListener(v -> checkForUpdates());
         dialogBinding.settingsUpdateInstall.setOnClickListener(v -> startUpdate());
+        dialogBinding.settingsUpdateReportSend.setOnClickListener(v -> sendUpdateReport());
+        dialogBinding.settingsUpdateReportExport.setOnClickListener(v -> exportUpdateReport());
 
         dialogBinding.settingsVersion.setText(
                 getString(R.string.settings_version, BuildConfig.VERSION_NAME));
@@ -1817,8 +2237,7 @@ public final class MainFragment extends Fragment {
         dialogBinding.settingsPreferTorrserve.setOnCheckedChangeListener((button, checked) ->
                 PlaybackSettings.setPreferTorrServe(requireContext(), checked));
 
-        NetworkSettingsUi.bind(this, dialogBinding, () -> {
-        });
+        NetworkSettingsUi.bind(this, dialogBinding, this::onNetworkSettingsApplied);
         WebRemoteSettingsUi.bind(this, dialogBinding,
                 () -> updateSettingsFocusTargets(dialogBinding));
 
@@ -1838,7 +2257,8 @@ public final class MainFragment extends Fragment {
         int installText = R.string.update_action;
         switch (updateState) {
             case CHECKING:
-                status = getString(R.string.update_status_checking);
+                status = updateStatusDetail.isEmpty()
+                        ? getString(R.string.update_status_checking) : updateStatusDetail;
                 break;
             case UP_TO_DATE:
                 status = getString(R.string.update_status_up_to_date, BuildConfig.VERSION_NAME);
@@ -1849,10 +2269,14 @@ public final class MainFragment extends Fragment {
                 installVisible = true;
                 break;
             case DOWNLOADING:
-                status = updateDownloadPercent >= 0
-                        ? getString(R.string.update_status_downloading_percent,
-                        updateDownloadPercent)
-                        : getString(R.string.update_status_downloading);
+                if (updateDownloadPercent >= 0) {
+                    status = getString(R.string.update_status_downloading_percent,
+                            updateDownloadPercent);
+                } else if (!updateStatusDetail.isEmpty()) {
+                    status = updateStatusDetail;
+                } else {
+                    status = getString(R.string.update_status_downloading);
+                }
                 installVisible = true;
                 installText = R.string.update_downloading_button;
                 break;
@@ -1879,6 +2303,9 @@ public final class MainFragment extends Fragment {
         dialogBinding.settingsUpdateInstall.setText(installText);
         dialogBinding.settingsUpdateCheck.setNextFocusRightId(installVisible
                 ? R.id.settings_update_install : View.NO_ID);
+        dialogBinding.settingsUpdateReportRow.setVisibility(
+                updateState == UpdateState.ERROR && updateLog != null
+                        ? View.VISIBLE : View.GONE);
 
         boolean blocking = updateState == UpdateState.CHECKING
                 || updateState == UpdateState.DOWNLOADING;
@@ -1950,25 +2377,51 @@ public final class MainFragment extends Fragment {
         if (updateState == UpdateState.CHECKING || updateState == UpdateState.DOWNLOADING) {
             return;
         }
+        if (NetworkSettingsUi.isDiagnosing()) {
+            UiToast.show(requireContext(),
+                    getString(R.string.network_diagnostics_running), Toast.LENGTH_SHORT);
+            return;
+        }
         updateState = UpdateState.CHECKING;
         updateStatusDetail = "";
-        renderUpdateState();
         final Context context = requireContext().getApplicationContext();
         final String currentVersion = BuildConfig.VERSION_NAME;
+        final DiagnosticLog log = new DiagnosticLog(context,
+                context.getString(R.string.update_diagnostics_log_title));
+        updateLog = log;
+        renderUpdateState();
         try {
             updateExecutor.execute(() -> {
-                UpdateChecker.UpdateInfo info;
                 try {
-                    info = UpdateChecker.check(context, currentVersion);
+                    GithubAccess access = new GithubAccess(context,
+                            NetworkClient.getInstance(context), log::line);
+                    UpdateChecker.UpdateInfo info = UpdateChecker.check(
+                            currentVersion, access, log, this::postUpdatePhase);
+                    postUpdateCheckResult(info);
                 } catch (Exception exception) {
+                    log.throwable("update check failed", exception);
                     postUpdateError(R.string.update_check_error, exception);
-                    return;
                 }
-                postUpdateCheckResult(info);
             });
         } catch (RejectedExecutionException ignored) {
             // The fragment is already being destroyed.
         }
+    }
+
+    private void postUpdatePhase(UpdateChecker.Phase phase) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (updateState != UpdateState.CHECKING
+                    && updateState != UpdateState.DOWNLOADING) {
+                return;
+            }
+            updateStatusDetail = phase == UpdateChecker.Phase.LOCATING
+                    ? getString(R.string.update_status_finding_access) : "";
+            renderUpdateState();
+        });
     }
 
     private void postUpdateCheckResult(@Nullable UpdateChecker.UpdateInfo info) {
@@ -1997,6 +2450,11 @@ public final class MainFragment extends Fragment {
         if (updateState == UpdateState.CHECKING || updateState == UpdateState.DOWNLOADING) {
             return;
         }
+        if (NetworkSettingsUi.isDiagnosing()) {
+            UiToast.show(requireContext(),
+                    getString(R.string.network_diagnostics_running), Toast.LENGTH_SHORT);
+            return;
+        }
         if (downloadedUpdateFile != null && downloadedUpdateFile.isFile()
                 && downloadedUpdateFile.length() > 0) {
             installUpdateFile(downloadedUpdateFile);
@@ -2008,16 +2466,25 @@ public final class MainFragment extends Fragment {
         }
         updateState = UpdateState.DOWNLOADING;
         updateDownloadPercent = -1;
-        renderUpdateState();
+        updateStatusDetail = "";
         final Context context = requireContext().getApplicationContext();
         final UpdateChecker.UpdateInfo info = availableUpdate;
+        final DiagnosticLog log = updateLog != null ? updateLog
+                : new DiagnosticLog(context,
+                context.getString(R.string.update_diagnostics_log_title));
+        updateLog = log;
+        renderUpdateState();
         try {
             updateExecutor.execute(() -> {
                 try {
-                    File file = UpdateChecker.download(context, info,
-                            percent -> postUpdateProgress(percent));
+                    GithubAccess access = new GithubAccess(context,
+                            NetworkClient.getInstance(context), log::line);
+                    File file = UpdateChecker.download(
+                            new File(context.getCacheDir(), "updates"), info, access,
+                            log, this::postUpdatePhase, percent -> postUpdateProgress(percent));
                     postUpdateDownloaded(file);
                 } catch (Exception exception) {
+                    log.throwable("update download failed", exception);
                     postUpdateError(R.string.update_download_error, exception);
                 }
             });
@@ -2073,6 +2540,103 @@ public final class MainFragment extends Fragment {
             updateState = UpdateState.ERROR;
             renderUpdateState();
         });
+    }
+
+    private void sendUpdateReport() {
+        final DiagnosticLog log = updateLog;
+        if (log == null) {
+            return;
+        }
+        final Context context = requireContext();
+        final Context appContext = context.getApplicationContext();
+        UiToast.show(context, context.getString(R.string.network_diag_report_sending),
+                Toast.LENGTH_SHORT);
+        try {
+            updateExecutor.execute(() -> {
+                boolean sent = false;
+                try {
+                    sent = CrashReporter.sendDiagnosticLog(appContext, log.encoded());
+                } catch (Throwable throwable) {
+                    log.throwable("update report send failed", throwable);
+                }
+                final boolean result = sent;
+                Activity activity = getActivity();
+                if (activity == null) {
+                    return;
+                }
+                activity.runOnUiThread(() -> {
+                    if (!isAdded()) {
+                        return;
+                    }
+                    UiToast.show(requireContext(), getString(result
+                                    ? R.string.network_diag_report_sent
+                                    : R.string.network_diag_report_send_failed),
+                            Toast.LENGTH_LONG);
+                });
+            });
+        } catch (RejectedExecutionException ignored) {
+            // The fragment is already being destroyed.
+        }
+    }
+
+    private void exportUpdateReport() {
+        final DiagnosticLog log = updateLog;
+        if (log == null) {
+            return;
+        }
+        final Context appContext = requireContext().getApplicationContext();
+        try {
+            updateExecutor.execute(() -> {
+                File exported = null;
+                try {
+                    exported = log.export(appContext);
+                } catch (Throwable throwable) {
+                    log.throwable("update report export failed", throwable);
+                }
+                final File file = exported;
+                Activity activity = getActivity();
+                if (activity == null) {
+                    return;
+                }
+                activity.runOnUiThread(() -> {
+                    if (!isAdded()) {
+                        return;
+                    }
+                    if (file == null) {
+                        UiToast.show(requireContext(),
+                                getString(R.string.network_diag_report_export_failed),
+                                Toast.LENGTH_LONG);
+                        return;
+                    }
+                    shareUpdateReport(file);
+                });
+            });
+        } catch (RejectedExecutionException ignored) {
+            // The fragment is already being destroyed.
+        }
+    }
+
+    private void shareUpdateReport(File file) {
+        Context context = requireContext();
+        try {
+            Uri uri = FileProvider.getUriForFile(context,
+                    context.getPackageName() + ".fileprovider", file);
+            Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_SUBJECT, context.getString(
+                            R.string.network_diag_report_subject, BuildConfig.VERSION_NAME))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newUri(context.getContentResolver(), "diagnostics", uri));
+            context.startActivity(Intent.createChooser(send,
+                    context.getString(R.string.network_diag_report_export)));
+        } catch (ActivityNotFoundException exception) {
+            UiToast.show(context, context.getString(R.string.network_diag_report_no_app),
+                    Toast.LENGTH_LONG);
+        } catch (Exception exception) {
+            UiToast.show(context, context.getString(R.string.network_diag_report_export_failed),
+                    Toast.LENGTH_LONG);
+        }
     }
 
     private void installUpdateFile(File file) {
@@ -2338,6 +2902,12 @@ public final class MainFragment extends Fragment {
         final Runnable hidePanel = () -> {
             if (binding != null && !settingsVisible) {
                 binding.settingsPanel.setVisibility(View.GONE);
+                if (problemBanner != ProblemBanner.NONE) {
+                    binding.networkProblemBanner.setVisibility(View.VISIBLE);
+                    View first = binding.networkProblemRetry.getVisibility() == View.VISIBLE
+                            ? binding.networkProblemRetry : binding.networkProblemCheck;
+                    requestProblemFocus(first, 0);
+                }
             }
         };
         focusCategory(currentSection, hidePanel);
@@ -2577,6 +3147,9 @@ public final class MainFragment extends Fragment {
         outState.putString(STATE_SECTION, currentSection.name());
         outState.putString(STATE_QUERY, currentQuery);
         outState.putBoolean(STATE_SETTINGS, settingsVisible);
+        outState.putString(STATE_STARTUP, startupState.name());
+        outState.putInt(STATE_PROBLEM, problemMessageRes);
+        outState.putString(STATE_PROBLEM_MODE, problemBanner.name());
         super.onSaveInstanceState(outState);
     }
 
@@ -2589,6 +3162,17 @@ public final class MainFragment extends Fragment {
     @Override
     public void onDestroyView() {
         destroySpeechRecognizer();
+        startupCancel.set(true);
+        startupGeneration++;
+        Future<?> pendingStartup = startupFuture;
+        startupFuture = null;
+        if (pendingStartup != null) {
+            pendingStartup.cancel(true);
+        }
+        startupState = StartupState.IDLE;
+        stopStartupAnimation();
+        stopStartupTicker();
+        updateLog = null;
         cancelPendingFocusLoad();
         loadGeneration++;
         viewReady = false;

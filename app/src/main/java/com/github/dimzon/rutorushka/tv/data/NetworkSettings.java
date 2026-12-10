@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /** Process-independent network preferences. Credentials are never logged. */
 public final class NetworkSettings {
@@ -39,8 +40,12 @@ public final class NetworkSettings {
         SYSTEM, IPV4_FIRST, YANDEX, CLOUDFLARE, GOOGLE, QUAD9, CUSTOM
     }
 
-    public enum ProxyType {
-        OFF, HTTP, SOCKS
+    /**
+     * Network access mode. {@link #OFF} is the automatic bypass and keeps its
+     * historical persisted name so older builds can still read it.
+     */
+    public enum NetworkMode {
+        OFF, HTTP, SOCKS, DIRECT
     }
 
     /** Immutable snapshot of all settings used to construct a network client. */
@@ -48,7 +53,7 @@ public final class NetworkSettings {
         public final DnsProvider dnsProvider;
         public final String customDnsPrimary;
         public final String customDnsSecondary;
-        public final ProxyType proxyType;
+        public final NetworkMode mode;
         public final String proxyHost;
         public final int proxyPort;
         public final String proxyUsername;
@@ -57,18 +62,18 @@ public final class NetworkSettings {
         public final boolean trustAllTls;
 
         public Config() {
-            this(DnsProvider.SYSTEM, "", "", ProxyType.OFF, "", 8080, "", "",
+            this(DnsProvider.SYSTEM, "", "", NetworkMode.OFF, "", 8080, "", "",
                     AUTO_MIRROR, false);
         }
 
         public Config(DnsProvider dnsProvider, String customDnsPrimary,
-                      String customDnsSecondary, ProxyType proxyType, String proxyHost,
+                      String customDnsSecondary, NetworkMode mode, String proxyHost,
                       int proxyPort, String proxyUsername, String proxyPassword,
                       String preferredMirror, boolean trustAllTls) {
             this.dnsProvider = dnsProvider == null ? DnsProvider.SYSTEM : dnsProvider;
             this.customDnsPrimary = emptyIfNull(customDnsPrimary);
             this.customDnsSecondary = emptyIfNull(customDnsSecondary);
-            this.proxyType = proxyType == null ? ProxyType.OFF : proxyType;
+            this.mode = mode == null ? NetworkMode.OFF : mode;
             this.proxyHost = emptyIfNull(proxyHost);
             this.proxyPort = proxyPort;
             this.proxyUsername = emptyIfNull(proxyUsername);
@@ -83,13 +88,38 @@ public final class NetworkSettings {
                     .dnsProvider(dnsProvider)
                     .customDnsPrimary(customDnsPrimary)
                     .customDnsSecondary(customDnsSecondary)
-                    .proxyType(proxyType)
+                    .mode(mode)
                     .proxyHost(proxyHost)
                     .proxyPort(proxyPort)
                     .proxyUsername(proxyUsername)
                     .proxyPassword(proxyPassword)
                     .preferredMirror(preferredMirror)
                     .trustAllTls(trustAllTls);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof Config)) {
+                return false;
+            }
+            Config config = (Config) other;
+            return dnsProvider == config.dnsProvider
+                    && customDnsPrimary.equals(config.customDnsPrimary)
+                    && customDnsSecondary.equals(config.customDnsSecondary)
+                    && mode == config.mode
+                    && proxyHost.equals(config.proxyHost)
+                    && proxyPort == config.proxyPort
+                    && proxyUsername.equals(config.proxyUsername)
+                    && proxyPassword.equals(config.proxyPassword)
+                    && preferredMirror.equals(config.preferredMirror)
+                    && trustAllTls == config.trustAllTls;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(dnsProvider, customDnsPrimary, customDnsSecondary,
+                    mode, proxyHost, proxyPort, proxyUsername, proxyPassword,
+                    preferredMirror, trustAllTls);
         }
     }
 
@@ -98,7 +128,7 @@ public final class NetworkSettings {
         private DnsProvider dnsProvider = DnsProvider.SYSTEM;
         private String customDnsPrimary = "";
         private String customDnsSecondary = "";
-        private ProxyType proxyType = ProxyType.OFF;
+        private NetworkMode mode = NetworkMode.OFF;
         private String proxyHost = "";
         private int proxyPort = 8080;
         private String proxyUsername = "";
@@ -121,8 +151,8 @@ public final class NetworkSettings {
             return this;
         }
 
-        public Builder proxyType(ProxyType value) {
-            proxyType = value;
+        public Builder mode(NetworkMode value) {
+            mode = value;
             return this;
         }
 
@@ -158,7 +188,7 @@ public final class NetworkSettings {
 
         public Config build() {
             return new Config(dnsProvider, customDnsPrimary, customDnsSecondary,
-                    proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword,
+                    mode, proxyHost, proxyPort, proxyUsername, proxyPassword,
                     preferredMirror, trustAllTls);
         }
     }
@@ -179,8 +209,8 @@ public final class NetworkSettings {
                         DnsProvider.SYSTEM),
                 preferences.getString(KEY_CUSTOM_DNS_PRIMARY, ""),
                 preferences.getString(KEY_CUSTOM_DNS_SECONDARY, ""),
-                enumValue(ProxyType.class, preferences.getString(KEY_PROXY_TYPE, null),
-                        ProxyType.OFF),
+                enumValue(NetworkMode.class, preferences.getString(KEY_PROXY_TYPE, null),
+                        NetworkMode.OFF),
                 preferences.getString(KEY_PROXY_HOST, ""),
                 preferences.getInt(KEY_PROXY_PORT, 8080),
                 preferences.getString(KEY_PROXY_USERNAME, ""),
@@ -199,7 +229,7 @@ public final class NetworkSettings {
                 .putString(KEY_DNS_PROVIDER, config.dnsProvider.name())
                 .putString(KEY_CUSTOM_DNS_PRIMARY, config.customDnsPrimary)
                 .putString(KEY_CUSTOM_DNS_SECONDARY, config.customDnsSecondary)
-                .putString(KEY_PROXY_TYPE, config.proxyType.name())
+                .putString(KEY_PROXY_TYPE, config.mode.name())
                 .putString(KEY_PROXY_HOST, config.proxyHost)
                 .putInt(KEY_PROXY_PORT, config.proxyPort)
                 .putString(KEY_PROXY_USERNAME, config.proxyUsername)
@@ -237,7 +267,7 @@ public final class NetworkSettings {
         if (config.dnsProvider == null) {
             return ValidationError.DNS_PROVIDER_MISSING;
         }
-        if (config.proxyType == null) {
+        if (config.mode == null) {
             return ValidationError.PROXY_TYPE_MISSING;
         }
         if (config.preferredMirror == null) {
@@ -252,7 +282,7 @@ public final class NetworkSettings {
                 return ValidationError.DNS_SECONDARY_INVALID;
             }
         }
-        if (config.proxyType != ProxyType.OFF) {
+        if (config.mode == NetworkMode.HTTP || config.mode == NetworkMode.SOCKS) {
             boolean hasUsername = !config.proxyUsername.trim().isEmpty();
             boolean hasPassword = !config.proxyPassword.isEmpty();
             if (hasUsername != hasPassword) {

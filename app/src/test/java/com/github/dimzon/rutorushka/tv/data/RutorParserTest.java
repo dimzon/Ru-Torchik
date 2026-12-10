@@ -302,15 +302,6 @@ public class RutorParserTest {
     }
 
     @Test
-    public void confirmedSourceWaitsForHigherPriorityProbes() {
-        assertEquals(-1, RutorParser.firstConfirmedSuccess(new Boolean[]{null, true}));
-        assertEquals(1, RutorParser.firstConfirmedSuccess(new Boolean[]{false, true}));
-        assertEquals(0, RutorParser.firstConfirmedSuccess(new Boolean[]{true, null}));
-        assertEquals(-1, RutorParser.firstConfirmedSuccess(new Boolean[]{false, false}));
-        assertEquals(2, RutorParser.firstAnySuccess(new Boolean[]{null, false, true}));
-    }
-
-    @Test
     public void catalogProbeSelectorRequiresTorrentRows() {
         assertTrue(RutorParser.isRutorCatalogDocument(Jsoup.parse(
                 "<table><tr class='tum'><td><a href='/torrent/1'>Item</a></td></tr></table>")));

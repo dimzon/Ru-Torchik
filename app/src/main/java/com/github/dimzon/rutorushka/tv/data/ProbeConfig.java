@@ -51,6 +51,7 @@ public final class ProbeConfig {
     private final List<String> order;
     private final int connectTimeoutMs;
     private final int probeTimeoutMs;
+    private final int dnsTimeoutMs;
     private final int parallel;
     private final int totalDeadlineMs;
     private final List<String> markers;
@@ -58,32 +59,22 @@ public final class ProbeConfig {
     private final boolean trustNonRutor;
     private final List<String> ipExcludeHosts;
 
-    private ProbeConfig(JSONObject root) {
-        sni = strings(root, "sni", DEFAULT_SNI);
-        httpHosts = strings(root, "http_hosts", DEFAULT_HTTP_HOSTS);
-        order = strings(root, "order", DEFAULT_ORDER);
-        markers = strings(root, "markers", DEFAULT_MARKERS);
-
-        JSONObject sources = root.optJSONObject("ip_sources");
-        useJsonIps = sources == null || sources.optBoolean("json", true);
-        useDnsIps = sources == null || sources.optBoolean("dns", true);
-        useDohIps = sources == null || sources.optBoolean("doh", true);
-
-        JSONObject limits = root.optJSONObject("limits");
-        connectTimeoutMs = limits == null ? 8000
-                : positive(limits, "connect_timeout_ms", 8000);
-        probeTimeoutMs = limits == null ? 8000
-                : positive(limits, "probe_timeout_ms", 8000);
-        parallel = limits == null ? 8 : positive(limits, "parallel", 8);
-        totalDeadlineMs = limits == null ? 30000
-                : positive(limits, "total_deadline_ms", 30000);
-
-        JSONObject trust = root.optJSONObject("trust");
-        certSanWhitelist = trust == null ? DEFAULT_CERT_HOSTS
-                : strings(trust, "cert_san_whitelist", DEFAULT_CERT_HOSTS);
-        trustNonRutor = trust == null
-                || "trust_all".equalsIgnoreCase(trust.optString("non_rutor", "trust_all"));
-        ipExcludeHosts = strings(root, "ip_exclude_hosts", DEFAULT_EXCLUDED_HOSTS);
+    private ProbeConfig(Builder builder) {
+        sni = immutable(builder.sni);
+        httpHosts = immutable(builder.httpHosts);
+        useJsonIps = builder.useJsonIps;
+        useDnsIps = builder.useDnsIps;
+        useDohIps = builder.useDohIps;
+        order = immutable(builder.order);
+        connectTimeoutMs = builder.connectTimeoutMs;
+        probeTimeoutMs = builder.probeTimeoutMs;
+        dnsTimeoutMs = builder.dnsTimeoutMs;
+        parallel = builder.parallel;
+        totalDeadlineMs = builder.totalDeadlineMs;
+        markers = immutable(builder.markers);
+        certSanWhitelist = immutable(builder.certSanWhitelist);
+        trustNonRutor = builder.trustNonRutor;
+        ipExcludeHosts = immutable(builder.ipExcludeHosts);
     }
 
     public static ProbeConfig get() {
@@ -93,16 +84,20 @@ public final class ProbeConfig {
         }
         synchronized (ProbeConfig.class) {
             if (instance == null) {
-                instance = new ProbeConfig(read());
+                instance = read();
             }
             return instance;
         }
     }
 
-    private static JSONObject read() {
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    private static ProbeConfig read() {
         try (InputStream stream = ProbeConfig.class.getResourceAsStream(RESOURCE)) {
             if (stream == null) {
-                return new JSONObject();
+                return new Builder().build();
             }
             StringBuilder text = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(
@@ -112,10 +107,42 @@ public final class ProbeConfig {
                     text.append(line);
                 }
             }
-            return new JSONObject(text.toString());
+            return fromJson(new JSONObject(text.toString()));
         } catch (Exception ignored) {
-            return new JSONObject();
+            return new Builder().build();
         }
+    }
+
+    static ProbeConfig fromJson(JSONObject root) {
+        Builder builder = new Builder();
+        builder.sni = strings(root, "sni", DEFAULT_SNI);
+        builder.httpHosts = strings(root, "http_hosts", DEFAULT_HTTP_HOSTS);
+        builder.order = strings(root, "order", DEFAULT_ORDER);
+        builder.markers = strings(root, "markers", DEFAULT_MARKERS);
+
+        JSONObject sources = root.optJSONObject("ip_sources");
+        builder.useJsonIps = sources == null || sources.optBoolean("json", true);
+        builder.useDnsIps = sources == null || sources.optBoolean("dns", true);
+        builder.useDohIps = sources == null || sources.optBoolean("doh", true);
+
+        JSONObject limits = root.optJSONObject("limits");
+        builder.connectTimeoutMs = limits == null ? 8000
+                : positive(limits, "connect_timeout_ms", 8000);
+        builder.probeTimeoutMs = limits == null ? 8000
+                : positive(limits, "probe_timeout_ms", 8000);
+        builder.dnsTimeoutMs = limits == null ? 8000
+                : positive(limits, "dns_timeout_ms", 8000);
+        builder.parallel = limits == null ? 8 : positive(limits, "parallel", 8);
+        builder.totalDeadlineMs = limits == null ? 30000
+                : positive(limits, "total_deadline_ms", 30000);
+
+        JSONObject trust = root.optJSONObject("trust");
+        builder.certSanWhitelist = trust == null ? DEFAULT_CERT_HOSTS
+                : strings(trust, "cert_san_whitelist", DEFAULT_CERT_HOSTS);
+        builder.trustNonRutor = trust == null
+                || "trust_all".equalsIgnoreCase(trust.optString("non_rutor", "trust_all"));
+        builder.ipExcludeHosts = strings(root, "ip_exclude_hosts", DEFAULT_EXCLUDED_HOSTS);
+        return builder.build();
     }
 
     public List<String> sni() {
@@ -150,6 +177,10 @@ public final class ProbeConfig {
         return probeTimeoutMs;
     }
 
+    public int dnsTimeoutMs() {
+        return dnsTimeoutMs;
+    }
+
     public int parallel() {
         return parallel;
     }
@@ -174,6 +205,103 @@ public final class ProbeConfig {
         return ipExcludeHosts;
     }
 
+    public static final class Builder {
+        private List<String> sni = DEFAULT_SNI;
+        private List<String> httpHosts = DEFAULT_HTTP_HOSTS;
+        private boolean useJsonIps = true;
+        private boolean useDnsIps = true;
+        private boolean useDohIps = true;
+        private List<String> order = DEFAULT_ORDER;
+        private int connectTimeoutMs = 8000;
+        private int probeTimeoutMs = 8000;
+        private int dnsTimeoutMs = 8000;
+        private int parallel = 8;
+        private int totalDeadlineMs = 30000;
+        private List<String> markers = DEFAULT_MARKERS;
+        private List<String> certSanWhitelist = DEFAULT_CERT_HOSTS;
+        private boolean trustNonRutor = true;
+        private List<String> ipExcludeHosts = DEFAULT_EXCLUDED_HOSTS;
+
+        public Builder sni(List<String> value) {
+            sni = value;
+            return this;
+        }
+
+        public Builder httpHosts(List<String> value) {
+            httpHosts = value;
+            return this;
+        }
+
+        public Builder useJsonIps(boolean value) {
+            useJsonIps = value;
+            return this;
+        }
+
+        public Builder useDnsIps(boolean value) {
+            useDnsIps = value;
+            return this;
+        }
+
+        public Builder useDohIps(boolean value) {
+            useDohIps = value;
+            return this;
+        }
+
+        public Builder order(List<String> value) {
+            order = value;
+            return this;
+        }
+
+        public Builder connectTimeoutMs(int value) {
+            connectTimeoutMs = positive(value, 8000);
+            return this;
+        }
+
+        public Builder probeTimeoutMs(int value) {
+            probeTimeoutMs = positive(value, 8000);
+            return this;
+        }
+
+        public Builder dnsTimeoutMs(int value) {
+            dnsTimeoutMs = positive(value, 8000);
+            return this;
+        }
+
+        public Builder parallel(int value) {
+            parallel = positive(value, 8);
+            return this;
+        }
+
+        public Builder totalDeadlineMs(int value) {
+            totalDeadlineMs = positive(value, 30000);
+            return this;
+        }
+
+        public Builder markers(List<String> value) {
+            markers = value;
+            return this;
+        }
+
+        public Builder certSanWhitelist(List<String> value) {
+            certSanWhitelist = value;
+            return this;
+        }
+
+        public Builder trustNonRutor(boolean value) {
+            trustNonRutor = value;
+            return this;
+        }
+
+        public Builder ipExcludeHosts(List<String> value) {
+            ipExcludeHosts = value;
+            return this;
+        }
+
+        public ProbeConfig build() {
+            return new ProbeConfig(this);
+        }
+    }
+
     private static List<String> strings(JSONObject object, String key,
                                         List<String> fallback) {
         JSONArray array = object.optJSONArray(key);
@@ -194,6 +322,17 @@ public final class ProbeConfig {
     private static int positive(JSONObject object, String key, int fallback) {
         int value = object.optInt(key, fallback);
         return value > 0 ? value : fallback;
+    }
+
+    private static int positive(int value, int fallback) {
+        return value > 0 ? value : fallback;
+    }
+
+    private static List<String> immutable(List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return Collections.unmodifiableList(new ArrayList<String>(values));
     }
 
     private static List<String> list(String... values) {

@@ -11,6 +11,7 @@
   "limits": {
     "connect_timeout_ms": 8000,
     "probe_timeout_ms": 8000,
+    "dns_timeout_ms": 8000,
     "parallel": 8,
     "total_deadline_ms": 30000
   },

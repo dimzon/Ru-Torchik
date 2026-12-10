@@ -1,36 +1,52 @@
 package com.github.dimzon.rutorushka.tv.data;
 
-import android.content.Context;
-
 import androidx.annotation.Keep;
 import androidx.annotation.Nullable;
 
-import com.github.dimzon.rutorushka.tv.BuildConfig;
 import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.util.List;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.parser.Parser;
 
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Checks the public GitHub release channel and downloads the APK through the shared
- * {@link NetworkClient}, so the configured DNS, proxy and TLS settings apply.
+ * GitHub release logic: API first, Atom/HTML fallback, and an ordered list of download
+ * candidates. All network access goes through {@link UpdateAccess}; tests inject a fake.
  */
 public final class UpdateChecker {
     public static final String REPOSITORY_URL = "https://github.com/dimzon/Ru-Torchik";
 
     private static final String LATEST_RELEASE_API =
             "https://api.github.com/repos/dimzon/Ru-Torchik/releases/latest";
+    private static final String RELEASES_ATOM =
+            "https://github.com/dimzon/Ru-Torchik/releases.atom";
+    private static final String RELEASES_LATEST =
+            "https://github.com/dimzon/Ru-Torchik/releases/latest";
+    private static final String ASSET_API_PREFIX =
+            "https://api.github.com/repos/dimzon/Ru-Torchik/releases/assets/";
     private static final int CHECK_TIMEOUT_MS = 30_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 180_000;
+    private static final Pattern VERSION_PATTERN =
+            Pattern.compile("v?\\d+(?:\\.\\d+)+");
     private static final Gson GSON = new Gson();
+
+    public enum Phase { LOCATING, FETCHING, DOWNLOADING }
+
+    public interface PhaseListener {
+        void onPhase(Phase phase);
+    }
 
     public interface ProgressListener {
         void onProgress(int percent);
@@ -41,12 +57,19 @@ public final class UpdateChecker {
         private final String apkUrl;
         private final String releaseUrl;
         private final long sizeBytes;
+        private final String tagName;
+        private final String assetName;
+        private final String assetApiUrl;
 
-        UpdateInfo(String versionName, String apkUrl, String releaseUrl, long sizeBytes) {
+        UpdateInfo(String versionName, String apkUrl, String releaseUrl, long sizeBytes,
+                   String tagName, String assetName, String assetApiUrl) {
             this.versionName = versionName;
             this.apkUrl = apkUrl;
             this.releaseUrl = releaseUrl;
             this.sizeBytes = sizeBytes;
+            this.tagName = tagName;
+            this.assetName = assetName;
+            this.assetApiUrl = assetApiUrl;
         }
 
         public String getVersionName() {
@@ -64,6 +87,29 @@ public final class UpdateChecker {
         public long getSizeBytes() {
             return sizeBytes;
         }
+
+        public String getTagName() {
+            return tagName;
+        }
+
+        public String getAssetName() {
+            return assetName;
+        }
+
+        @Nullable
+        public String getAssetApiUrl() {
+            return assetApiUrl;
+        }
+
+        @Nullable
+        public String getConstructedApkUrl() {
+            if (tagName == null || tagName.trim().isEmpty()
+                    || assetName == null || assetName.trim().isEmpty()) {
+                return null;
+            }
+            return REPOSITORY_URL + "/releases/download/" + tagName.trim()
+                    + "/" + assetName.trim();
+        }
     }
 
     @Keep
@@ -78,6 +124,8 @@ public final class UpdateChecker {
 
     @Keep
     static final class GitHubAsset {
+        @SerializedName("id")
+        long id;
         @SerializedName("name")
         String name;
         @SerializedName("browser_download_url")
@@ -91,44 +139,80 @@ public final class UpdateChecker {
 
     /** Returns the newer release or {@code null} when the installed version is up to date. */
     @Nullable
-    public static UpdateInfo check(Context context, String currentVersion) throws IOException {
-        Request request = new Request.Builder()
-                .url(LATEST_RELEASE_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("User-Agent", "Ru-Torchik/" + currentVersion)
-                .build();
-        try (Response response = NetworkClient.getInstance(context)
-                .newCall(request, CHECK_TIMEOUT_MS).execute()) {
-            if (!response.isSuccessful()) {
-                throw new IOException("HTTP " + response.code());
-            }
-            ResponseBody body = response.body();
-            if (body == null) {
-                throw new IOException("empty response");
-            }
-            GitHubRelease release = GSON.fromJson(body.charStream(), GitHubRelease.class);
-            if (release == null || release.tagName == null || release.assets == null) {
-                throw new IOException("invalid release");
-            }
-            String remoteVersion = normalizeVersion(release.tagName);
-            if (!isNewerVersion(remoteVersion, currentVersion)) {
-                return null;
-            }
-            GitHubAsset apk = findApk(release.assets);
-            if (apk == null || apk.downloadUrl == null) {
-                throw new IOException("APK asset is missing");
-            }
-            String releaseUrl = release.releaseUrl == null
-                    ? REPOSITORY_URL : release.releaseUrl;
-            return new UpdateInfo(remoteVersion, apk.downloadUrl, releaseUrl, apk.size);
+    public static UpdateInfo check(String currentVersion, UpdateAccess access,
+                                   LogSink log, PhaseListener phase) throws IOException {
+        if (access == null) {
+            throw new IOException("no update access");
         }
+        LogSink sink = log == null ? LogSink.NONE : log;
+        phase(phase, Phase.LOCATING);
+        IOException last = null;
+
+        try {
+            UpdateAccess.FetchResult result = access.fetch(LATEST_RELEASE_API,
+                    apiHeaders(currentVersion), CHECK_TIMEOUT_MS);
+            sink.line("github: api -> HTTP " + result.code);
+            if (result.code == 200) {
+                phase(phase, Phase.FETCHING);
+                UpdateInfo info = parseRelease(result.body, currentVersion);
+                if (info != null) {
+                    sink.line("github: api release " + info.getVersionName());
+                }
+                return info;
+            }
+            last = new IOException("HTTP " + result.code);
+        } catch (Exception exception) {
+            last = asIOException(exception);
+            sink.line("github: api failed: " + describe(exception));
+        }
+
+        try {
+            UpdateAccess.FetchResult result = access.fetch(RELEASES_ATOM,
+                    userAgent(currentVersion), CHECK_TIMEOUT_MS);
+            sink.line("github: atom -> HTTP " + result.code);
+            if (result.code == 200) {
+                phase(phase, Phase.FETCHING);
+                UpdateInfo info = parseAtom(result.body, currentVersion);
+                if (info != null) {
+                    sink.line("github: atom release " + info.getVersionName());
+                }
+                return info;
+            }
+            last = new IOException("HTTP " + result.code);
+        } catch (Exception exception) {
+            last = asIOException(exception);
+            sink.line("github: atom failed: " + describe(exception));
+        }
+
+        try {
+            UpdateAccess.FetchResult result = access.fetch(RELEASES_LATEST,
+                    userAgent(currentVersion), CHECK_TIMEOUT_MS);
+            sink.line("github: html -> HTTP " + result.code);
+            if (result.code == 200) {
+                phase(phase, Phase.FETCHING);
+                UpdateInfo info = parseHtml(result.body, currentVersion);
+                if (info != null) {
+                    sink.line("github: html release " + info.getVersionName());
+                }
+                return info;
+            }
+            last = new IOException("HTTP " + result.code);
+        } catch (Exception exception) {
+            last = asIOException(exception);
+            sink.line("github: html failed: " + describe(exception));
+        }
+
+        throw last == null ? new IOException("no GitHub access") : last;
     }
 
-    /** Downloads the update APK into the private cache used by the FileProvider. */
-    public static File download(Context context, UpdateInfo info,
-                                @Nullable ProgressListener listener) throws IOException {
-        File directory = new File(context.getCacheDir(), "updates");
+    /** Downloads the update APK into the given directory, trying every candidate URL. */
+    public static File download(File directory, UpdateInfo info, UpdateAccess access,
+                                LogSink log, PhaseListener phase,
+                                ProgressListener listener) throws IOException {
+        if (directory == null || info == null || access == null) {
+            throw new IOException("invalid download");
+        }
+        LogSink sink = log == null ? LogSink.NONE : log;
         if (!directory.exists() && !directory.mkdirs()) {
             throw new IOException("cannot create update directory");
         }
@@ -139,61 +223,161 @@ public final class UpdateChecker {
             throw new IOException("cannot reset update file");
         }
 
-        Request request = new Request.Builder()
-                .url(info.getApkUrl())
-                .header("User-Agent", "Ru-Torchik/" + BuildConfig.VERSION_NAME)
-                .build();
-        try (Response response = NetworkClient.getInstance(context)
-                .newCall(request, DOWNLOAD_TIMEOUT_MS).execute()) {
-            if (!response.isSuccessful()) {
-                throw new IOException("HTTP " + response.code());
-            }
-            ResponseBody body = response.body();
-            if (body == null) {
-                throw new IOException("empty response");
-            }
-            long total = body.contentLength();
-            try (InputStream input = body.byteStream();
-                 FileOutputStream output = new FileOutputStream(temporary)) {
-                byte[] buffer = new byte[16 * 1024];
-                long copied = 0;
-                int lastPercent = -1;
-                int read;
-                while ((read = input.read(buffer)) != -1) {
-                    output.write(buffer, 0, read);
-                    copied += read;
-                    if (listener != null && total > 0) {
-                        int percent = (int) Math.min(100, copied * 100 / total);
-                        if (percent != lastPercent) {
-                            lastPercent = percent;
-                            listener.onProgress(percent);
-                        }
-                    }
-                }
-                output.flush();
-            }
-        }
+        List<String> candidates = new ArrayList<>();
+        addCandidate(candidates, info.getApkUrl());
+        addCandidate(candidates, info.getAssetApiUrl());
+        addCandidate(candidates, info.getConstructedApkUrl());
 
-        if (temporary.length() == 0) {
-            temporary.delete();
-            throw new IOException("downloaded APK is empty");
+        IOException last = null;
+        phase(phase, Phase.LOCATING);
+        for (String url : candidates) {
+            sink.line("github: download candidate " + url);
+            if (temporary.exists() && !temporary.delete()) {
+                last = new IOException("cannot reset update file");
+                continue;
+            }
+            try {
+                access.download(url, downloadHeaders(info.getVersionName(), url),
+                        DOWNLOAD_TIMEOUT_MS, temporary,
+                        () -> phase(phase, Phase.DOWNLOADING), listener);
+                if (temporary.length() == 0) {
+                    throw new IOException("downloaded APK is empty");
+                }
+                if (info.getSizeBytes() > 0 && temporary.length() != info.getSizeBytes()) {
+                    throw new IOException("size mismatch: " + temporary.length()
+                            + " != " + info.getSizeBytes());
+                }
+                if (target.exists() && !target.delete()) {
+                    throw new IOException("cannot replace update file");
+                }
+                if (!temporary.renameTo(target)) {
+                    throw new IOException("cannot finalize update file");
+                }
+                sink.line("github: downloaded " + target.length() + " bytes");
+                return target;
+            } catch (IOException exception) {
+                last = exception;
+                if (temporary.exists()) {
+                    temporary.delete();
+                }
+                sink.line("github: download failed: " + describe(exception));
+            }
         }
-        if (target.exists() && !target.delete()) {
-            temporary.delete();
-            throw new IOException("cannot replace update file");
+        throw last == null ? new IOException("no download access") : last;
+    }
+
+    @Nullable
+    private static UpdateInfo parseRelease(String json, String currentVersion)
+            throws IOException {
+        GitHubRelease release = GSON.fromJson(json, GitHubRelease.class);
+        if (release == null || release.tagName == null || release.assets == null) {
+            throw new IOException("invalid release");
         }
-        if (!temporary.renameTo(target)) {
-            temporary.delete();
-            throw new IOException("cannot finalize update file");
+        String remoteVersion = normalizeVersion(release.tagName);
+        if (!isNewerVersion(remoteVersion, currentVersion)) {
+            return null;
         }
-        return target;
+        GitHubAsset apk = findApk(release.assets);
+        if (apk == null || apk.downloadUrl == null) {
+            throw new IOException("APK asset is missing");
+        }
+        String releaseUrl = release.releaseUrl == null
+                ? REPOSITORY_URL : release.releaseUrl;
+        String assetApiUrl = apk.id > 0 ? ASSET_API_PREFIX + apk.id : null;
+        return new UpdateInfo(remoteVersion, apk.downloadUrl, releaseUrl, apk.size,
+                release.tagName, apk.name, assetApiUrl);
+    }
+
+    @Nullable
+    private static UpdateInfo parseAtom(String xml, String currentVersion)
+            throws IOException {
+        Document document = Jsoup.parse(xml, "", Parser.xmlParser());
+        Element entry = document.selectFirst("entry");
+        if (entry == null) {
+            throw new IOException("empty atom feed");
+        }
+        Element title = entry.selectFirst("title");
+        if (title == null || title.text().trim().isEmpty()) {
+            throw new IOException("atom tag is missing");
+        }
+        String tag = title.text().trim();
+        String version = normalizeVersion(tag);
+        if (!isNewerVersion(version, currentVersion)) {
+            return null;
+        }
+        Element link = entry.selectFirst("link[rel=alternate]");
+        if (link == null) {
+            link = entry.selectFirst("link");
+        }
+        String releaseUrl = link == null ? "" : link.attr("href");
+        if (releaseUrl.isEmpty()) {
+            releaseUrl = REPOSITORY_URL + "/releases/tag/" + tag;
+        }
+        String assetName = assetName(version);
+        String apkUrl = REPOSITORY_URL + "/releases/download/" + tag + "/" + assetName;
+        return new UpdateInfo(version, apkUrl, releaseUrl, 0, tag, assetName, null);
+    }
+
+    @Nullable
+    private static UpdateInfo parseHtml(String html, String currentVersion)
+            throws IOException {
+        Document document = Jsoup.parse(html);
+        Matcher matcher = VERSION_PATTERN.matcher(document.title());
+        if (!matcher.find()) {
+            throw new IOException("release tag is missing");
+        }
+        String tag = matcher.group();
+        String version = normalizeVersion(tag);
+        if (!isNewerVersion(version, currentVersion)) {
+            return null;
+        }
+        String assetName = assetName(version);
+        String apkUrl = REPOSITORY_URL + "/releases/download/" + tag + "/" + assetName;
+        String releaseUrl = REPOSITORY_URL + "/releases/tag/" + tag;
+        return new UpdateInfo(version, apkUrl, releaseUrl, 0, tag, assetName, null);
+    }
+
+    private static String assetName(String version) {
+        return "Ru-Torchik-" + version + ".apk";
+    }
+
+    private static Map<String, String> apiHeaders(String currentVersion) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Accept", "application/vnd.github+json");
+        headers.put("X-GitHub-Api-Version", "2022-11-28");
+        headers.put("User-Agent", "Ru-Torchik/" + currentVersion);
+        return headers;
+    }
+
+    private static Map<String, String> userAgent(String currentVersion) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", "Ru-Torchik/" + currentVersion);
+        return headers;
+    }
+
+    private static Map<String, String> downloadHeaders(String currentVersion, String url) {
+        Map<String, String> headers = userAgent(currentVersion);
+        if (url != null && url.startsWith(ASSET_API_PREFIX)) {
+            headers.put("Accept", "application/octet-stream");
+        }
+        return headers;
+    }
+
+    private static void addCandidate(List<String> candidates, @Nullable String url) {
+        if (url == null) {
+            return;
+        }
+        String value = url.trim();
+        if (!value.isEmpty() && !candidates.contains(value)) {
+            candidates.add(value);
+        }
     }
 
     @Nullable
     private static GitHubAsset findApk(List<GitHubAsset> assets) {
         for (GitHubAsset asset : assets) {
             if (asset != null && asset.name != null
-                    && asset.name.toLowerCase(java.util.Locale.US).endsWith(".apk")) {
+                    && asset.name.toLowerCase(Locale.US).endsWith(".apk")) {
                 return asset;
             }
         }
@@ -247,5 +431,22 @@ public final class UpdateChecker {
             result = result * 10 + (character - '0');
         }
         return result;
+    }
+
+    private static void phase(PhaseListener listener, Phase phase) {
+        if (listener != null) {
+            listener.onPhase(phase);
+        }
+    }
+
+    private static IOException asIOException(Exception exception) {
+        return exception instanceof IOException
+                ? (IOException) exception : new IOException(exception.getMessage(), exception);
+    }
+
+    private static String describe(Exception exception) {
+        String message = exception.getMessage();
+        return exception.getClass().getSimpleName()
+                + (message == null || message.isEmpty() ? "" : ": " + message);
     }
 }

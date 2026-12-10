@@ -1,168 +1,323 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:orientation="horizontal"
-    android:background="?attr/uiBackground"
-    android:padding="10dp"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="?attr/uiBackground">
+
     <LinearLayout
-        android:orientation="vertical"
-        android:id="@+id/category_panel"
-        android:layout_width="wrap_content"
-        android:layout_height="match_parent"
-        android:paddingEnd="9dp">
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/category_list"
-            android:nextFocusRight="@+id/torrent_list"
-            android:clipToPadding="false"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"/>
-    </LinearLayout>
-    <LinearLayout
-        android:id="@+id/content_panel"
-        android:orientation="vertical"
-        android:layout_width="0dp"
-        android:layout_height="match_parent"
-        android:layout_weight="1">
+        android:id="@+id/main_panels"
+        android:orientation="horizontal"
+        android:background="?attr/uiBackground"
+        android:padding="10dp"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
         <LinearLayout
-            android:id="@+id/search_panel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
             android:orientation="vertical"
-            android:visibility="gone">
+            android:id="@+id/category_panel"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:paddingEnd="9dp">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/category_list"
+                android:nextFocusRight="@+id/torrent_list"
+                android:clipToPadding="false"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/content_panel"
+            android:orientation="vertical"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1">
 
             <LinearLayout
+                android:id="@+id/search_panel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginBottom="8dp"
+                android:orientation="vertical"
+                android:visibility="gone">
 
-                <com.github.dimzon.rutorushka.tv.ui.TvEditText
-                    android:id="@+id/search_input"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_tv_list_item"
-                    android:completionThreshold="0"
                     android:gravity="center_vertical"
-                    android:hint="@string/search_hint"
-                    android:imeOptions="actionDone"
-                    android:inputType="text"
-                    android:maxLines="1"
-                    android:minHeight="36dp"
-                    android:nextFocusDown="@id/search_sort_value"
-                    android:nextFocusRight="@id/voice_search_button"
-                    android:paddingStart="9dp"
-                    android:paddingEnd="9dp"
-                    android:paddingTop="2dp"
-                    android:paddingBottom="2dp"
-                    android:textColor="?attr/uiTextPrimary"
-                    android:textColorHint="?attr/uiTextHint"
-                    android:textSize="17sp"
-                    app:tvEditOnFocus="true" />
+                    android:orientation="horizontal">
 
-                <ImageButton
-                    android:id="@+id/voice_search_button"
-                    android:layout_width="36dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="3dp"
-                    android:background="@drawable/bg_tv_list_item"
-                    android:contentDescription="@string/voice_search"
-                    android:focusable="true"
-                    android:focusableInTouchMode="true"
-                    android:minHeight="36dp"
-                    android:nextFocusRight="@id/search_button"
-                    android:padding="6dp"
-                    android:scaleType="fitCenter"
-                    android:src="@drawable/ic_mic" />
+                    <com.github.dimzon.rutorushka.tv.ui.TvEditText
+                        android:id="@+id/search_input"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_tv_list_item"
+                        android:completionThreshold="0"
+                        android:gravity="center_vertical"
+                        android:hint="@string/search_hint"
+                        android:imeOptions="actionDone"
+                        android:inputType="text"
+                        android:maxLines="1"
+                        android:minHeight="36dp"
+                        android:nextFocusDown="@id/search_sort_value"
+                        android:nextFocusRight="@id/voice_search_button"
+                        android:paddingStart="9dp"
+                        android:paddingEnd="9dp"
+                        android:paddingTop="2dp"
+                        android:paddingBottom="2dp"
+                        android:textColor="?attr/uiTextPrimary"
+                        android:textColorHint="?attr/uiTextHint"
+                        android:textSize="17sp"
+                        app:tvEditOnFocus="true" />
 
-                <Button
-                    android:id="@+id/search_button"
-                    android:layout_width="150dp"
+                    <ImageButton
+                        android:id="@+id/voice_search_button"
+                        android:layout_width="36dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="3dp"
+                        android:background="@drawable/bg_tv_list_item"
+                        android:contentDescription="@string/voice_search"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:minHeight="36dp"
+                        android:nextFocusRight="@id/search_button"
+                        android:padding="6dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_mic" />
+
+                    <Button
+                        android:id="@+id/search_button"
+                        android:layout_width="150dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="3dp"
+                        android:background="@drawable/bg_tv_list_item"
+                        android:backgroundTint="@null"
+                        android:focusableInTouchMode="true"
+                        android:gravity="center"
+                        android:minHeight="36dp"
+                        android:nextFocusDown="@id/search_sort_value"
+                        android:paddingStart="9dp"
+                        android:paddingEnd="9dp"
+                        android:paddingTop="2dp"
+                        android:paddingBottom="2dp"
+                        android:text="@string/search_action"
+                        android:textColor="?attr/uiTextPrimary"
+                        android:textSize="15sp" />
+                </LinearLayout>
+
+                <com.github.dimzon.rutorushka.tv.ui.ChoiceFieldView
+                    android:id="@+id/search_sort_value"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="3dp"
-                    android:background="@drawable/bg_tv_list_item"
-                    android:backgroundTint="@null"
-                    android:focusableInTouchMode="true"
-                    android:gravity="center"
-                    android:minHeight="36dp"
-                    android:nextFocusDown="@id/search_sort_value"
-                    android:paddingStart="9dp"
-                    android:paddingEnd="9dp"
-                    android:paddingTop="2dp"
-                    android:paddingBottom="2dp"
-                    android:text="@string/search_action"
-                    android:textColor="?attr/uiTextPrimary"
-                    android:textSize="15sp" />
+                    android:layout_marginTop="3dp"
+                    android:nextFocusUp="@id/search_button" />
             </LinearLayout>
 
-            <com.github.dimzon.rutorushka.tv.ui.ChoiceFieldView
-                android:id="@+id/search_sort_value"
+            <LinearLayout
+                android:id="@+id/network_problem_banner"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:nextFocusUp="@id/search_button" />
-        </LinearLayout>
-        <FrameLayout
-            android:id="@+id/settings_panel"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="?attr/uiBackground"
-            android:visibility="gone" />
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/torrent_list"
-            android:paddingBottom="8dp"
-            android:nextFocusLeft="@+id/category_list"
-            android:clipToPadding="false"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"/>
-        <TextView
-            android:id="@+id/empty_state"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:padding="24dp"
-            android:textColor="?attr/uiTextMuted"
-            android:textSize="18sp"
-            android:visibility="gone" />
-        <LinearLayout
-            android:id="@+id/content_loading"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:visibility="gone">
+                android:layout_marginBottom="8dp"
+                android:orientation="vertical"
+                android:padding="10dp"
+                android:background="@drawable/bg_tv_list_item"
+                android:visibility="gone">
 
-            <ImageView
-                android:id="@+id/content_loading_icon"
-                android:layout_width="180dp"
-                android:layout_height="180dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_emblem_mono"
-                app:tint="?attr/uiAccent" />
+                <TextView
+                    android:id="@+id/network_problem_text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="?attr/uiTextPrimary"
+                    android:textSize="15sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/network_problem_retry"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_button"
+                        android:backgroundTint="@null"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:minHeight="0dp"
+                        android:text="@string/runtime_retry"
+                        android:textColor="?attr/uiTextPrimary"
+                        android:textSize="14sp" />
+
+                    <Button
+                        android:id="@+id/network_problem_check"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="3dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_button"
+                        android:backgroundTint="@null"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:minHeight="0dp"
+                        android:text="@string/runtime_check_network"
+                        android:textColor="?attr/uiTextPrimary"
+                        android:textSize="14sp" />
+
+                    <Button
+                        android:id="@+id/network_problem_settings"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="3dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_button"
+                        android:backgroundTint="@null"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:minHeight="0dp"
+                        android:text="@string/network_problem_settings"
+                        android:textColor="?attr/uiTextPrimary"
+                        android:textSize="14sp" />
+
+                    <Button
+                        android:id="@+id/network_problem_auto"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="3dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_button"
+                        android:backgroundTint="@null"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:minHeight="0dp"
+                        android:text="@string/network_problem_auto"
+                        android:textColor="?attr/uiTextPrimary"
+                        android:textSize="14sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/settings_panel"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="?attr/uiBackground"
+                android:visibility="gone" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/torrent_list"
+                android:paddingBottom="8dp"
+                android:nextFocusLeft="@+id/category_list"
+                android:clipToPadding="false"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/content_loading"
+                android:id="@+id/empty_state"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:padding="24dp"
                 android:textColor="?attr/uiTextMuted"
-                android:textSize="16sp" />
+                android:textSize="18sp"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/content_loading"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/content_loading_icon"
+                    android:layout_width="180dp"
+                    android:layout_height="180dp"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_emblem_mono"
+                    app:tint="?attr/uiAccent" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="@string/content_loading"
+                    android:textColor="?attr/uiTextMuted"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:id="@+id/page_container"
+                android:layout_width="match_parent"
+                android:layout_height="24dp"
+                android:layout_marginTop="8dp"
+                android:visibility="gone" />
         </LinearLayout>
-        <LinearLayout
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:id="@+id/page_container"
-            android:layout_width="match_parent"
-            android:layout_height="24dp"
-            android:layout_marginTop="8dp"
-            android:visibility="gone"/>
     </LinearLayout>
-</LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/startup_check_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="?attr/uiBackground"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/startup_check_icon"
+            android:layout_width="180dp"
+            android:layout_height="180dp"
+            android:contentDescription="@null"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_emblem_mono"
+            app:tint="?attr/uiAccent" />
+
+        <TextView
+            android:id="@+id/startup_check_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="@string/startup_network_title"
+            android:textColor="?attr/uiTextPrimary"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/startup_check_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="@string/startup_network_message"
+            android:textColor="?attr/uiTextMuted"
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/startup_check_cancel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:background="@drawable/bg_action_button"
+            android:backgroundTint="@null"
+            android:minHeight="40dp"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/startup_network_cancel"
+            android:textColor="?attr/uiTextPrimary"
+            android:textSize="15sp" />
+    </LinearLayout>
+</FrameLayout>

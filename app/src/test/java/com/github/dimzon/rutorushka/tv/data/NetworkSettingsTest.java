@@ -9,12 +9,20 @@ import org.junit.Test;
 
 public class NetworkSettingsTest {
     @Test
-    public void defaultsUseSystemDnsNoProxyAndAutomaticMirror() {
+    public void defaultsUseSystemDnsAutomaticBypassAndAutomaticMirror() {
         NetworkSettings.Config config = NetworkSettings.defaults();
         assertEquals(NetworkSettings.DnsProvider.SYSTEM, config.dnsProvider);
-        assertEquals(NetworkSettings.ProxyType.OFF, config.proxyType);
+        assertEquals(NetworkSettings.NetworkMode.OFF, config.mode);
         assertEquals("auto", config.preferredMirror);
         assertFalse(config.trustAllTls);
+    }
+
+    @Test
+    public void legacyOffValueRemainsTheAutomaticBypass() {
+        assertEquals(NetworkSettings.NetworkMode.OFF,
+                NetworkSettings.NetworkMode.valueOf("OFF"));
+        assertEquals(NetworkSettings.NetworkMode.DIRECT,
+                NetworkSettings.NetworkMode.valueOf("DIRECT"));
     }
 
     @Test
@@ -35,7 +43,7 @@ public class NetworkSettingsTest {
     @Test
     public void proxyCredentialsMustBeSuppliedTogether() {
         NetworkSettings.Config usernameOnly = new NetworkSettings.Builder()
-                .proxyType(NetworkSettings.ProxyType.HTTP)
+                .mode(NetworkSettings.NetworkMode.HTTP)
                 .proxyHost("proxy.example")
                 .proxyPort(8080)
                 .proxyUsername("user")
@@ -55,18 +63,25 @@ public class NetworkSettingsTest {
     }
 
     @Test
-    public void disabledProxyDoesNotValidateHiddenCredentials() {
-        NetworkSettings.Config config = new NetworkSettings.Builder()
-                .proxyType(NetworkSettings.ProxyType.OFF)
+    public void automaticAndDirectModesIgnoreHiddenProxyFields() {
+        NetworkSettings.Config automatic = new NetworkSettings.Builder()
+                .mode(NetworkSettings.NetworkMode.OFF)
                 .proxyUsername("user")
                 .build();
-        assertNull(NetworkSettings.validate(config));
+        assertNull(NetworkSettings.validate(automatic));
+
+        NetworkSettings.Config direct = new NetworkSettings.Builder()
+                .mode(NetworkSettings.NetworkMode.DIRECT)
+                .proxyUsername("user")
+                .proxyPort(70000)
+                .build();
+        assertNull(NetworkSettings.validate(direct));
     }
 
     @Test
     public void proxyPortMustBeInRange() {
         NetworkSettings.Config config = new NetworkSettings.Builder()
-                .proxyType(NetworkSettings.ProxyType.SOCKS)
+                .mode(NetworkSettings.NetworkMode.SOCKS)
                 .proxyHost("127.0.0.1")
                 .proxyPort(70000)
                 .build();

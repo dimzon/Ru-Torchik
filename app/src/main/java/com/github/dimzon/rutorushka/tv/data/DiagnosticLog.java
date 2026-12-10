@@ -26,7 +26,7 @@ import java.util.zip.GZIPOutputStream;
  * Diagnostics journal with the app version in its header. The plain text is exported through
  * ACTION_SEND; the same text is sent to the crash-report channel as a gzip+Base64 blob.
  */
-public final class DiagnosticLog {
+public final class DiagnosticLog implements LogSink {
     private static final String TAG = "RutorushkaDiagnostics";
     private static final String EXPORT_DIR = "diagnostics";
     private static final int MAX_CHARS = 120_000;
@@ -48,6 +48,7 @@ public final class DiagnosticLog {
     }
 
     /** Appends one line prefixed with the milliseconds elapsed since the log was created. */
+    @Override
     public void line(String message) {
         synchronized (lock) {
             if (truncated) {
