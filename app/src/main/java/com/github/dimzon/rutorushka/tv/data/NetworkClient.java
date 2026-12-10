@@ -250,10 +250,23 @@ public final class NetworkClient implements Call.Factory {
 
     /** Tests a candidate snapshot without saving it or changing the active client. */
     public List<DiagnosticResult> diagnose(NetworkSettings.Config candidate) {
+        return diagnose(candidate, null);
+    }
+
+    /** Receives one line per diagnostic step for the user-visible diagnostics journal. */
+    public interface DiagnosticListener {
+        void onDiagnosticLog(String line);
+    }
+
+    /** Tests a candidate snapshot and journals every probed mirror. */
+    public List<DiagnosticResult> diagnose(NetworkSettings.Config candidate,
+                                           DiagnosticListener listener) {
         List<DiagnosticResult> results = new ArrayList<DiagnosticResult>();
+        log(listener, "candidate config: " + describeConfig(candidate));
         NetworkSettings.ValidationError validationError = NetworkSettings.validate(candidate);
         if (validationError != null) {
             String detail = appContext.getString(validationError.messageRes);
+            log(listener, "validation failed: " + detail);
             for (String baseUrl : diagnosticBases()) {
                 results.add(new DiagnosticResult(hostOf(baseUrl), false, detail));
             }
@@ -267,13 +280,13 @@ public final class NetworkClient implements Call.Factory {
                     NetworkSettings.Config activeConfig = currentConfig;
                     try {
                         updateSocksAuthentication(candidate);
-                        return diagnoseMirrors(diagnosticClient, candidate);
+                        return diagnoseMirrors(diagnosticClient, candidate, listener);
                     } finally {
                         updateSocksAuthentication(activeConfig);
                     }
                 }
             }
-            return diagnoseMirrors(diagnosticClient, candidate);
+            return diagnoseMirrors(diagnosticClient, candidate, listener);
         } finally {
             diagnosticClient.dispatcher().executorService().shutdown();
             diagnosticClient.connectionPool().evictAll();
@@ -281,11 +294,14 @@ public final class NetworkClient implements Call.Factory {
     }
 
     private List<DiagnosticResult> diagnoseMirrors(OkHttpClient client,
-                                                    NetworkSettings.Config config) {
+                                                    NetworkSettings.Config config,
+                                                    DiagnosticListener listener) {
         List<DiagnosticResult> results = new ArrayList<DiagnosticResult>();
-        for (String baseUrl : diagnosticBases()) {
+        List<String> bases = diagnosticBases();
+        log(listener, "probes: " + bases.size());
+        for (String baseUrl : bases) {
             results.add(diagnoseMirror(appContext, client, hostOf(baseUrl),
-                    probeUrl(baseUrl), config));
+                    probeUrl(baseUrl), config, listener));
         }
         return results;
     }
@@ -363,28 +379,121 @@ public final class NetworkClient implements Call.Factory {
 
     private static DiagnosticResult diagnoseMirror(Context context, OkHttpClient client,
                                                    String label, String url,
-                                                   NetworkSettings.Config config) {
+                                                   NetworkSettings.Config config,
+                                                   DiagnosticListener listener) {
         Request request = new Request.Builder()
                 .url(url)
                 .header("User-Agent", Constants.USER_AGENT)
                 .get()
                 .build();
+        String host = request.url().host();
+        try {
+            List<InetAddress> addresses = client.dns().lookup(host);
+            StringBuilder resolved = new StringBuilder();
+            for (InetAddress address : addresses) {
+                if (resolved.length() > 0) {
+                    resolved.append(',');
+                }
+                resolved.append(address.getHostAddress());
+            }
+            log(listener, "resolve " + host + " -> "
+                    + (resolved.length() == 0 ? "none" : resolved));
+        } catch (Exception exception) {
+            log(listener, "resolve " + host + " -> " + describeThrowable(exception));
+        }
+        log(listener, "GET " + url);
+        long startedAt = android.os.SystemClock.elapsedRealtime();
         try (Response response = client.newCall(request).execute()) {
             ResponseBody body = response.body();
             String content = body == null ? "" : body.string();
+            long elapsed = android.os.SystemClock.elapsedRealtime() - startedAt;
+            log(listener, responseLabel(response) + " in " + elapsed + " ms");
             if (!response.isSuccessful()) {
                 return new DiagnosticResult(label, false,
                         "HTTP " + response.code());
             }
             boolean catalogFound = Jsoup.parse(content)
                     .selectFirst("tr.gai, tr.tum") != null;
+            log(listener, catalogFound ? "catalog markers found" : "no catalog rows");
             return new DiagnosticResult(label, catalogFound,
                     catalogFound ? context.getString(R.string.diag_catalog_ok)
                             : context.getString(R.string.diag_no_catalog_rows));
         } catch (Exception exception) {
+            long elapsed = android.os.SystemClock.elapsedRealtime() - startedAt;
+            log(listener, "failed in " + elapsed + " ms: "
+                    + redact(describeThrowable(exception), config));
             return new DiagnosticResult(label, false,
                     redact(exceptionMessage(context, exception), config));
         }
+    }
+
+    private static String responseLabel(Response response) {
+        StringBuilder label = new StringBuilder("HTTP ");
+        label.append(response.code()).append(' ').append(response.protocol());
+        label.append(" url=").append(response.request().url());
+        if (response.priorResponse() != null) {
+            label.append(" redirects=");
+            Response prior = response.priorResponse();
+            int count = 0;
+            while (prior != null && count < 5) {
+                if (count > 0) {
+                    label.append("->");
+                }
+                label.append(prior.code());
+                prior = prior.priorResponse();
+                count++;
+            }
+        }
+        if (response.handshake() != null) {
+            label.append(" tls=").append(response.handshake().tlsVersion())
+                    .append('/').append(response.handshake().cipherSuite());
+        }
+        return label.toString();
+    }
+
+    private static void log(DiagnosticListener listener, String message) {
+        if (listener != null) {
+            listener.onDiagnosticLog(message);
+        }
+    }
+
+    private static String describeThrowable(Throwable throwable) {
+        StringBuilder result = new StringBuilder(throwable.getClass().getSimpleName());
+        if (throwable.getMessage() != null && !throwable.getMessage().trim().isEmpty()) {
+            result.append(": ").append(throwable.getMessage());
+        }
+        Throwable cause = throwable.getCause();
+        int depth = 0;
+        while (cause != null && cause != throwable && depth < 3) {
+            result.append(" <- ").append(cause.getClass().getSimpleName());
+            if (cause.getMessage() != null && !cause.getMessage().trim().isEmpty()) {
+                result.append(": ").append(cause.getMessage());
+            }
+            cause = cause.getCause();
+            depth++;
+        }
+        return result.toString();
+    }
+
+    private static String describeConfig(NetworkSettings.Config config) {
+        StringBuilder result = new StringBuilder();
+        result.append("mirror=").append(config.preferredMirror)
+                .append(" dns=").append(config.dnsProvider);
+        if (config.dnsProvider == NetworkSettings.DnsProvider.CUSTOM) {
+            result.append(" custom=").append(config.customDnsPrimary);
+            if (!config.customDnsSecondary.isEmpty()) {
+                result.append(',').append(config.customDnsSecondary);
+            }
+        }
+        result.append(" proxy=").append(config.proxyType);
+        if (config.proxyType != NetworkSettings.ProxyType.OFF) {
+            result.append(" host=").append(config.proxyHost)
+                    .append(':').append(config.proxyPort)
+                    .append(" auth=").append(!config.proxyUsername.isEmpty()
+                            || !config.proxyPassword.isEmpty() ? "set" : "none");
+        }
+        result.append(" trustAllTls=").append(config.trustAllTls);
+        return result.toString();
     }
 
     private OkHttpClient buildClient(NetworkSettings.Config config) {

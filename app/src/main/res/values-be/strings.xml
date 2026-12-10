@@ -61,6 +61,22 @@
     <string name="network_diagnose">Праверыць доступ</string>
     <string name="network_diagnostics_running">Праверка люстэркаў…</string>
     <string name="network_diagnostics_result">Вынік дыягностыкі</string>
+    <string name="network_diagnostics_log_title">Ру-Торчик: журнал дыягностыкі сеткі</string>
+    <string name="network_diag_verdict_success">Злучэнне ўсталявана: даступна %1$d з %2$d люстэркаў</string>
+    <string name="network_diag_verdict_failure">Злучэнне не ўсталявана: паспяховых люстэркаў %1$d з %2$d</string>
+    <string name="network_diag_report_send">Адправіць лог</string>
+    <string name="network_diag_report_export">Экспарт лога</string>
+    <string name="network_diag_report_sending">Адпраўка лога…</string>
+    <string name="network_diag_report_sent">Лог адпраўлены</string>
+    <string name="network_diag_report_send_failed">Не ўдалося адправіць лог</string>
+    <string name="network_diag_report_export_failed">Не ўдалося захаваць лог</string>
+    <string name="network_diag_report_no_app">Няма праграмы для адпраўкі файла</string>
+    <string name="network_diag_report_subject">Ру-Торчик: дыягностыка сеткі %1$s</string>
+    <string name="network_diag_success_title">Злучэнне паспяховае</string>
+    <string name="network_diag_success_send_message">Злучэнне паспяховае. Вы дакладна ўпэўнены, што хочаце адправіць лог?</string>
+    <string name="network_diag_success_export_message">Злучэнне паспяховае. Вы дакладна ўпэўнены, што хочаце экспартаваць лог?</string>
+    <string name="diag_status_ok">поспех</string>
+    <string name="diag_status_fail">памылка</string>
     <string name="network_no_mirror">Працуючае люстра не знойдзена</string>
     <string name="network_settings_saved">Сеткавыя налады ўжыты</string>
     <string name="msg_press_again_to_exit">Націсніце яшчэ раз, каб выйсці</string>
@@ -73,6 +89,7 @@
     <string name="sort_size_asc">спачатку маленькія</string>
     <string name="torrent_font_size_title">Памер інтэрфейсу</string>
     <string name="torrent_font_size_hint" formatted="false">Дыяпазон 50–200%; 100% — базавы памер.</string>
+    <string name="playback_title">Прайграванне</string>
     <string name="watch_history_settings_title">Гісторыя прагляду</string>
     <string name="watch_history_clear">Ачысціць гісторыю</string>
     <string name="watch_history_clear_confirm">АЧЫСЦІЦЬ</string>

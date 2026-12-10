@@ -86,6 +86,7 @@ public final class DetailsActivity extends FullscreenActivity {
     private int detailsSection = SECTION_DESCRIPTION;
     private boolean autoplayRequested;
     private boolean autoplayStarted;
+    private boolean watchLaunchPending;
 
     private static final int SECTION_DESCRIPTION = 0;
     private static final int SECTION_RELATED = 1;
@@ -554,13 +555,22 @@ public final class DetailsActivity extends FullscreenActivity {
     }
 
     private void openInTorrServeFromCurrentItem() {
+        if (watchLaunchPending) {
+            return;
+        }
         if (currentItem == null || currentDetails == null
                 || TextUtils.isEmpty(currentDetails.getMagnetUrl())) {
             return;
         }
+        final String magnetUrl = currentDetails.getMagnetUrl();
+        // Fail fast instead of spending seconds on the poster probe when nothing can play it.
+        if (!hasMagnetHandler(magnetUrl)) {
+            UiToast.show(this, getString(R.string.torrserve_missing), Toast.LENGTH_LONG);
+            return;
+        }
+        watchLaunchPending = true;
         final int generation = loadGeneration;
         final TorrentItem item = currentItem;
-        final String magnetUrl = currentDetails.getMagnetUrl();
         final String title = currentDetails.getTitle();
         final String originalPosterUrl = item.getOriginalPosterUrl();
         final String kinopoiskPosterUrl = item.getKinopoiskPosterUrl();
@@ -571,47 +581,47 @@ public final class DetailsActivity extends FullscreenActivity {
             showLocalStoreError(exception);
         }
         homeChannelsManager.syncAsync();
-        binding.watchButton.setEnabled(false);
         try {
             executor.execute(() -> {
-                homeChannelsManager.syncWatchNext(item);
                 String posterUrl = selectTorrServePosterUrl(originalPosterUrl,
                         kinopoiskPosterUrl, detailUrl(item.getTorrentId()));
                 runOnUiThread(() -> {
+                    watchLaunchPending = false;
                     if (!isCurrentLoad(generation)) {
                         return;
                     }
                     launchTorrServe(magnetUrl, title, posterUrl);
-                    binding.watchButton.setEnabled(!TextUtils.isEmpty(magnetUrl));
                 });
+                // Watch Next talks to the TV provider and must not delay playback.
+                homeChannelsManager.syncWatchNextAsync(item);
             });
         } catch (RejectedExecutionException exception) {
-            binding.watchButton.setEnabled(true);
+            watchLaunchPending = false;
             UiToast.show(this, getString(R.string.torrserve_missing), Toast.LENGTH_LONG);
         }
     }
 
     public void openInTorrServe(String magnetUrl, String title,
                                 String originalPosterUrl, String kinopoiskPosterUrl) {
-        if (TextUtils.isEmpty(magnetUrl) || currentItem == null) {
+        if (watchLaunchPending || TextUtils.isEmpty(magnetUrl) || currentItem == null) {
             return;
         }
+        watchLaunchPending = true;
         final int generation = loadGeneration;
         final String detailUrl = detailUrl(currentItem.getTorrentId());
-        binding.watchButton.setEnabled(false);
         try {
             executor.execute(() -> {
                 String posterUrl = selectTorrServePosterUrl(originalPosterUrl,
                         kinopoiskPosterUrl, detailUrl);
                 runOnUiThread(() -> {
+                    watchLaunchPending = false;
                     if (isCurrentLoad(generation)) {
                         launchTorrServe(magnetUrl, title, posterUrl);
-                        binding.watchButton.setEnabled(!TextUtils.isEmpty(magnetUrl));
                     }
                 });
             });
         } catch (RejectedExecutionException exception) {
-            binding.watchButton.setEnabled(true);
+            watchLaunchPending = false;
             UiToast.show(this, getString(R.string.torrserve_missing), Toast.LENGTH_LONG);
         }
     }
@@ -658,20 +668,44 @@ public final class DetailsActivity extends FullscreenActivity {
         String displayTitle = getString(R.string.app_name) + " — " + title;
         String poster = posterUrl == null ? "" : posterUrl;
         if (PlaybackSettings.preferTorrServe(this)) {
-            try {
-                startActivity(viewIntent(magnetUrl, displayTitle, poster,
-                        Constants.TORRSERVE_PACKAGE));
+            if (startMagnetIntent(viewIntent(magnetUrl, displayTitle, poster,
+                    Constants.TORRSERVE_PACKAGE))) {
                 return;
-            } catch (Exception exception) {
-                android.util.Log.w("RutorushkaPlayback", "TorrServe launch failed", exception);
             }
         }
         // No preference for TorrServe (or it failed): let any magnet handler respond.
+        if (startMagnetIntent(viewIntent(magnetUrl, displayTitle, poster, null))) {
+            return;
+        }
+        UiToast.show(this, getString(R.string.torrserve_missing), Toast.LENGTH_LONG);
+    }
+
+    /** True when the preferred player or any other magnet handler can be resolved. */
+    private boolean hasMagnetHandler(String magnetUrl) {
+        if (PlaybackSettings.preferTorrServe(this)) {
+            Intent preferred = viewIntent(magnetUrl, "", "", Constants.TORRSERVE_PACKAGE);
+            if (getPackageManager().resolveActivity(preferred, 0) != null) {
+                return true;
+            }
+        }
+        return getPackageManager().resolveActivity(
+                viewIntent(magnetUrl, "", "", null), 0) != null;
+    }
+
+    /**
+     * Starts a magnet intent when the system has a matching activity. resolveActivity is checked
+     * explicitly so a missing handler always produces the app toast on every OEM/API level.
+     */
+    private boolean startMagnetIntent(Intent intent) {
         try {
-            startActivity(viewIntent(magnetUrl, displayTitle, poster, null));
+            if (getPackageManager().resolveActivity(intent, 0) == null) {
+                return false;
+            }
+            startActivity(intent);
+            return true;
         } catch (Exception exception) {
             android.util.Log.w("RutorushkaPlayback", "Magnet handler launch failed", exception);
-            UiToast.show(this, getString(R.string.torrserve_missing), Toast.LENGTH_LONG);
+            return false;
         }
     }
 
@@ -690,6 +724,7 @@ public final class DetailsActivity extends FullscreenActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        watchLaunchPending = false;
         AppearanceState.INSTANCE.addListener(appearanceListener);
     }
 

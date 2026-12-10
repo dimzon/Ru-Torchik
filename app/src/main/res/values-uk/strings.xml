@@ -61,6 +61,22 @@
     <string name="network_diagnose">Перевірити доступ</string>
     <string name="network_diagnostics_running">Перевірка дзеркал…</string>
     <string name="network_diagnostics_result">Результат діагностики</string>
+    <string name="network_diagnostics_log_title">Ру-Торчик: журнал діагностики мережі</string>
+    <string name="network_diag_verdict_success">З\'єднання встановлено: доступно %1$d з %2$d дзеркал</string>
+    <string name="network_diag_verdict_failure">З\'єднання не встановлено: успішних дзеркал %1$d з %2$d</string>
+    <string name="network_diag_report_send">Надіслати лог</string>
+    <string name="network_diag_report_export">Експорт логу</string>
+    <string name="network_diag_report_sending">Надсилання логу…</string>
+    <string name="network_diag_report_sent">Лог надіслано</string>
+    <string name="network_diag_report_send_failed">Не вдалося надіслати лог</string>
+    <string name="network_diag_report_export_failed">Не вдалося зберегти лог</string>
+    <string name="network_diag_report_no_app">Немає програми для надсилання файлу</string>
+    <string name="network_diag_report_subject">Ру-Торчик: діагностика мережі %1$s</string>
+    <string name="network_diag_success_title">З\'єднання успішне</string>
+    <string name="network_diag_success_send_message">З\'єднання успішне. Ви точно впевнені, що хочете надіслати лог?</string>
+    <string name="network_diag_success_export_message">З\'єднання успішне. Ви точно впевнені, що хочете експортувати лог?</string>
+    <string name="diag_status_ok">успіх</string>
+    <string name="diag_status_fail">помилка</string>
     <string name="network_no_mirror">Робоче дзеркало не знайдено</string>
     <string name="network_settings_saved">Мережеві налаштування застосовано</string>
     <string name="msg_press_again_to_exit">Натисніть ще раз для виходу</string>
@@ -73,6 +89,7 @@
     <string name="sort_size_asc">спочатку маленькі</string>
     <string name="torrent_font_size_title">Розмір інтерфейсу</string>
     <string name="torrent_font_size_hint" formatted="false">Діапазон 50–200%; 100% — базовий розмір.</string>
+    <string name="playback_title">Відтворення</string>
     <string name="watch_history_settings_title">Історія перегляду</string>
     <string name="watch_history_clear">Очистити історію</string>
     <string name="watch_history_clear_confirm">ОЧИСТИТИ</string>

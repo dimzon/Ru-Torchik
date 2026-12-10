@@ -108,6 +108,7 @@ public final class ChoiceDialog extends AppCompatDialog {
                         boolean showSelection,
                         @NonNull OnChoiceSelectedListener listener) {
         super(context, R.style.Theme_Rutorushka_ChoiceDialog);
+        FullscreenActivity.applyColorScheme(getContext().getTheme());
         List<Object> choices = new ArrayList<>(values);
 
         DialogChoiceBinding binding = DialogChoiceBinding.inflate(getLayoutInflater());

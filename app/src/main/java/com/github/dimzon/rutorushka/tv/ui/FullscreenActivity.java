@@ -1,5 +1,6 @@
 package com.github.dimzon.rutorushka.tv.ui;
 
+import android.content.res.Resources;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
@@ -25,13 +26,21 @@ public abstract class FullscreenActivity extends AppCompatActivity {
     }
 
     private void applyColorScheme() {
+        applyColorScheme(getTheme());
+    }
+
+    /**
+     * Applies the active accent/OLED overlays to any theme. Dialog themes are created from a
+     * static style and therefore do not inherit the overlays already applied to the activity.
+     */
+    static void applyColorScheme(Resources.Theme theme) {
         AppearanceState.ColorScheme scheme = AppearanceState.INSTANCE.getColorScheme();
         if (scheme.getAccentOverlayRes() != 0) {
-            getTheme().applyStyle(scheme.getAccentOverlayRes(), true);
+            theme.applyStyle(scheme.getAccentOverlayRes(), true);
         }
         // OLED применяет фон последним: его чёрный должен победить фоны схемы.
         if (scheme.isOled()) {
-            getTheme().applyStyle(R.style.ThemeOverlay_Rutorushka_Oled, true);
+            theme.applyStyle(R.style.ThemeOverlay_Rutorushka_Oled, true);
         }
     }
 

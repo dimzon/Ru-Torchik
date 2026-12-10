@@ -61,6 +61,22 @@
     <string name="network_diagnose">Ստուգել հասանելիությունը</string>
     <string name="network_diagnostics_running">Հայելիների ստուգում…</string>
     <string name="network_diagnostics_result">Ախտորոշման արդյունք</string>
+    <string name="network_diagnostics_log_title">Ռու-Տորչիկ. ցանցի ախտորոշման մատյան</string>
+    <string name="network_diag_verdict_success">Կապը հաստատված է. հասանելի է %1$d-ը %2$d հայելիներից</string>
+    <string name="network_diag_verdict_failure">Կապը հաստատված չէ. հաջող հայելիներ՝ %1$d / %2$d</string>
+    <string name="network_diag_report_send">Ուղարկել մատյանը</string>
+    <string name="network_diag_report_export">Արտահանել մատյանը</string>
+    <string name="network_diag_report_sending">Մատյանն ուղարկվում է…</string>
+    <string name="network_diag_report_sent">Մատյանն ուղարկված է</string>
+    <string name="network_diag_report_send_failed">Չհաջողվեց ուղարկել մատյանը</string>
+    <string name="network_diag_report_export_failed">Չհաջողվեց պահել մատյանը</string>
+    <string name="network_diag_report_no_app">Ֆայլն ուղարկելու հավելված չկա</string>
+    <string name="network_diag_report_subject">Ռու-Տորչիկ. ցանցի ախտորոշում %1$s</string>
+    <string name="network_diag_success_title">Կապը հաջող է</string>
+    <string name="network_diag_success_send_message">Կապը հաջող է։ Իսկապե՞ս ուզում եք ուղարկել մատյանը։</string>
+    <string name="network_diag_success_export_message">Կապը հաջող է։ Իսկապե՞ս ուզում եք արտահանել մատյանը։</string>
+    <string name="diag_status_ok">հաջողություն</string>
+    <string name="diag_status_fail">սխալ</string>
     <string name="network_no_mirror">Աշխատող հայելի չի գտնվել</string>
     <string name="network_settings_saved">Ցանցի կարգավորումները կիրառվեցին</string>
     <string name="msg_press_again_to_exit">Սեղմեք ևս մեկ անգամ ելքի համար</string>
@@ -73,6 +89,7 @@
     <string name="sort_size_asc">նախ փոքրերը</string>
     <string name="torrent_font_size_title">Ինտերֆեյսի չափս</string>
     <string name="torrent_font_size_hint" formatted="false">50–200% միջակայք; 100% — բազային չափս:</string>
+    <string name="playback_title">Նվագարկում</string>
     <string name="watch_history_settings_title">Դիտման պատմություն</string>
     <string name="watch_history_clear">Մաքրել պատմությունը</string>
     <string name="watch_history_clear_confirm">ՄԱՔՐԵԼ</string>

@@ -1,14 +1,25 @@
 package com.github.dimzon.rutorushka.tv.ui;
 
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
 import android.view.View;
 
+import androidx.appcompat.app.AlertDialog;
+import androidx.core.content.FileProvider;
+
+import com.github.dimzon.rutorushka.tv.BuildConfig;
 import com.github.dimzon.rutorushka.tv.R;
+import com.github.dimzon.rutorushka.tv.data.CrashReporter;
+import com.github.dimzon.rutorushka.tv.data.DiagnosticLog;
 import com.github.dimzon.rutorushka.tv.data.MirrorProber;
 import com.github.dimzon.rutorushka.tv.data.NetworkClient;
 import com.github.dimzon.rutorushka.tv.data.NetworkSettings;
 import com.github.dimzon.rutorushka.tv.databinding.DialogSettingsBinding;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -19,6 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class NetworkSettingsUi {
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean DIAGNOSING = new AtomicBoolean(false);
+    private static final AtomicBoolean SENDING_REPORT = new AtomicBoolean(false);
+    private static volatile DiagnosticLog lastLog;
+    private static volatile boolean lastSuccess;
+    private static volatile String lastVerdict = "";
+    private static volatile String lastDetails = "";
 
     interface ChoiceAction {
         void run(int which);
@@ -70,6 +86,28 @@ final class NetworkSettingsUi {
                     android.widget.Toast.LENGTH_SHORT);
         });
         binding.settingsNetworkDiagnose.setOnClickListener(v -> diagnose(fragment, binding));
+        binding.settingsNetworkReportSend.setOnClickListener(
+                v -> requestReportSend(fragment, binding));
+        binding.settingsNetworkReportExport.setOnClickListener(
+                v -> requestReportExport(fragment, binding));
+        renderDiagnosticsState(fragment, binding);
+    }
+
+    private static void renderDiagnosticsState(MainFragment fragment,
+                                               DialogSettingsBinding binding) {
+        DiagnosticLog log = lastLog;
+        boolean hasLog = log != null;
+        binding.settingsNetworkVerdict.setVisibility(hasLog ? View.VISIBLE : View.GONE);
+        binding.settingsNetworkReportRow.setVisibility(hasLog ? View.VISIBLE : View.GONE);
+        if (hasLog) {
+            binding.settingsNetworkVerdict.setText(lastVerdict);
+            binding.settingsNetworkVerdict.setTextColor(binding.getRoot().getContext().getColor(
+                    lastSuccess ? R.color.seed : R.color.leech));
+            binding.settingsNetworkStatus.setText(lastDetails);
+        }
+        binding.settingsNetworkReportSend.setEnabled(!SENDING_REPORT.get());
+        binding.settingsNetworkReportSend.setAlpha(SENDING_REPORT.get() ? 0.6f : 1.0f);
+        fragment.refreshSettingsFocusTargets();
     }
 
     private static void showMirrorChoice(MainFragment fragment,
@@ -162,24 +200,55 @@ final class NetworkSettingsUi {
         if (!DIAGNOSING.compareAndSet(false, true)) {
             return;
         }
+        final DiagnosticLog log = new DiagnosticLog(context,
+                context.getString(R.string.network_diagnostics_log_title));
+        log.line(candidate.proxyType == NetworkSettings.ProxyType.OFF
+                ? "source: automatic mirror probe with the applied network client"
+                : "source: candidate settings (not applied yet)");
+        lastLog = null;
+        lastSuccess = false;
+        lastVerdict = "";
+        lastDetails = "";
         binding.settingsNetworkDiagnose.setAlpha(0.6f);
         binding.settingsNetworkStatus.setText(R.string.network_diagnostics_running);
+        renderDiagnosticsState(fragment, binding);
         EXECUTOR.execute(() -> {
-            final List<NetworkClient.DiagnosticResult> finalResults;
-            if (candidate.proxyType == NetworkSettings.ProxyType.OFF) {
-                finalResults = autoProbeResult(context);
-            } else {
-                List<NetworkClient.DiagnosticResult> results;
-                try {
-                    results = NetworkClient.getInstance(context).diagnose(candidate);
-                } catch (Throwable throwable) {
-                    results = java.util.Collections.singletonList(
-                            new NetworkClient.DiagnosticResult(
-                                    context.getString(R.string.network_diagnostics_result),
-                                    false, throwable.getClass().getSimpleName()));
+            List<NetworkClient.DiagnosticResult> results;
+            try {
+                if (candidate.proxyType == NetworkSettings.ProxyType.OFF) {
+                    results = autoProbeResult(context, log);
+                } else {
+                    results = NetworkClient.getInstance(context)
+                            .diagnose(candidate, log::line);
                 }
-                finalResults = results;
+            } catch (Throwable throwable) {
+                log.throwable("diagnostics crashed", throwable);
+                results = java.util.Collections.singletonList(
+                        new NetworkClient.DiagnosticResult(
+                                context.getString(R.string.network_diagnostics_result),
+                                false, throwable.getClass().getSimpleName()));
             }
+            int successful = 0;
+            for (NetworkClient.DiagnosticResult result : results) {
+                if (result.success) {
+                    successful++;
+                }
+            }
+            boolean success = successful > 0;
+            String verdict = context.getString(
+                    success ? R.string.network_diag_verdict_success
+                            : R.string.network_diag_verdict_failure,
+                    successful, results.size());
+            String details = buildDetails(context, results);
+            log.line("result: " + (success ? "SUCCESS" : "FAILURE")
+                    + " (" + successful + "/" + results.size() + ")");
+            log.line("verdict: " + verdict);
+
+            lastLog = log;
+            lastSuccess = success;
+            lastVerdict = verdict;
+            lastDetails = details;
+
             android.app.Activity activity = fragment.getActivity();
             if (activity == null) {
                 DIAGNOSING.set(false);
@@ -191,38 +260,184 @@ final class NetworkSettingsUi {
                 if (!fragment.isAdded()) {
                     return;
                 }
-                StringBuilder status = new StringBuilder();
-                for (NetworkClient.DiagnosticResult result : finalResults) {
-                    if (status.length() > 0) {
-                        status.append('\n');
-                    }
-                    status.append(result.label).append(": ")
-                            .append(result.success ? "OK" : "FAIL")
-                            .append(" — ").append(result.detail);
-                }
-                binding.settingsNetworkStatus.setText(status);
+                renderDiagnosticsState(fragment, binding);
+                UiToast.show(context, verdict, android.widget.Toast.LENGTH_LONG);
             });
         });
     }
 
-    private static List<NetworkClient.DiagnosticResult> autoProbeResult(Context context) {
+    private static String buildDetails(Context context,
+                                       List<NetworkClient.DiagnosticResult> results) {
+        StringBuilder status = new StringBuilder();
+        for (NetworkClient.DiagnosticResult result : results) {
+            if (status.length() > 0) {
+                status.append('\n');
+            }
+            status.append(result.label).append(": ")
+                    .append(context.getString(result.success
+                            ? R.string.diag_status_ok : R.string.diag_status_fail))
+                    .append(" — ").append(result.detail);
+        }
+        return status.toString();
+    }
+
+    private static List<NetworkClient.DiagnosticResult> autoProbeResult(Context context,
+                                                                       DiagnosticLog log) {
+        log.line("automatic mirror probe: proxy is off");
         NetworkClient client = NetworkClient.getInstance(context);
         com.github.dimzon.rutorushka.tv.data.RutorParser.resetSourceSelection();
         try {
-            MirrorProber.Choice choice = new MirrorProber(client).probe();
+            MirrorProber.Choice choice = new MirrorProber(client, log::line).probe();
             String label = context.getString(R.string.network_diagnostics_result);
             if (choice == null) {
+                log.line("automatic mirror probe: no working mirror");
                 return java.util.Collections.singletonList(
                         new NetworkClient.DiagnosticResult(label, false,
                                 context.getString(R.string.network_no_mirror)));
             }
+            log.line("automatic mirror probe: " + choice);
             return java.util.Collections.singletonList(
                     new NetworkClient.DiagnosticResult(label, true, choice.toString()));
         } catch (Throwable throwable) {
+            log.throwable("automatic mirror probe failed", throwable);
             return java.util.Collections.singletonList(
                     new NetworkClient.DiagnosticResult(
                             context.getString(R.string.network_diagnostics_result),
                             false, throwable.getClass().getSimpleName()));
+        }
+    }
+
+    private static void requestReportSend(MainFragment fragment, DialogSettingsBinding binding) {
+        DiagnosticLog log = lastLog;
+        if (log == null || SENDING_REPORT.get()) {
+            return;
+        }
+        Runnable send = () -> sendReport(fragment, binding, log);
+        if (lastSuccess) {
+            confirmSuccessfulLog(fragment, R.string.network_diag_success_send_message,
+                    R.string.network_diag_report_send, send);
+        } else {
+            send.run();
+        }
+    }
+
+    private static void requestReportExport(MainFragment fragment,
+                                            DialogSettingsBinding binding) {
+        DiagnosticLog log = lastLog;
+        if (log == null) {
+            return;
+        }
+        Runnable export = () -> exportReport(fragment, log);
+        if (lastSuccess) {
+            confirmSuccessfulLog(fragment, R.string.network_diag_success_export_message,
+                    R.string.network_diag_report_export, export);
+        } else {
+            export.run();
+        }
+    }
+
+    private static void confirmSuccessfulLog(MainFragment fragment, int messageRes,
+                                             int positiveRes, Runnable action) {
+        Context context = fragment.requireContext();
+        AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle(R.string.network_diag_success_title)
+                .setMessage(messageRes)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(positiveRes, (ignored, which) -> action.run())
+                .create();
+        fragment.showTrackedDialog(dialog, null);
+        UiApplier.INSTANCE.trackDialog(dialog);
+        FullscreenActivity.applyFullscreen(dialog.getWindow());
+    }
+
+    private static void sendReport(MainFragment fragment, DialogSettingsBinding binding,
+                                   DiagnosticLog log) {
+        if (!SENDING_REPORT.compareAndSet(false, true)) {
+            return;
+        }
+        final Context context = fragment.requireContext();
+        final Context appContext = context.getApplicationContext();
+        binding.settingsNetworkReportSend.setEnabled(false);
+        binding.settingsNetworkReportSend.setAlpha(0.6f);
+        UiToast.show(context, context.getString(R.string.network_diag_report_sending),
+                android.widget.Toast.LENGTH_SHORT);
+        EXECUTOR.execute(() -> {
+            boolean sent = false;
+            try {
+                sent = CrashReporter.sendDiagnosticLog(appContext, log.encoded());
+            } catch (Throwable throwable) {
+                log.throwable("diagnostic report send failed", throwable);
+            }
+            final boolean result = sent;
+            android.app.Activity activity = fragment.getActivity();
+            if (activity == null) {
+                SENDING_REPORT.set(false);
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                SENDING_REPORT.set(false);
+                if (!fragment.isAdded()) {
+                    return;
+                }
+                binding.settingsNetworkReportSend.setEnabled(true);
+                binding.settingsNetworkReportSend.setAlpha(1.0f);
+                UiToast.show(context, context.getString(result
+                                ? R.string.network_diag_report_sent
+                                : R.string.network_diag_report_send_failed),
+                        android.widget.Toast.LENGTH_LONG);
+            });
+        });
+    }
+
+    private static void exportReport(MainFragment fragment, DiagnosticLog log) {
+        final Context appContext = fragment.requireContext().getApplicationContext();
+        EXECUTOR.execute(() -> {
+            File file = null;
+            try {
+                file = log.export(appContext);
+            } catch (Throwable throwable) {
+                log.throwable("diagnostic report export failed", throwable);
+            }
+            final File exported = file;
+            android.app.Activity activity = fragment.getActivity();
+            if (activity == null) {
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                if (!fragment.isAdded()) {
+                    return;
+                }
+                if (exported == null) {
+                    UiToast.show(fragment.requireContext(),
+                            fragment.getString(R.string.network_diag_report_export_failed),
+                            android.widget.Toast.LENGTH_LONG);
+                    return;
+                }
+                shareReport(fragment, exported);
+            });
+        });
+    }
+
+    private static void shareReport(MainFragment fragment, File file) {
+        Context context = fragment.requireContext();
+        try {
+            Uri uri = FileProvider.getUriForFile(context,
+                    context.getPackageName() + ".fileprovider", file);
+            Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_SUBJECT, context.getString(
+                            R.string.network_diag_report_subject, BuildConfig.VERSION_NAME))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newUri(context.getContentResolver(), "diagnostics", uri));
+            context.startActivity(Intent.createChooser(send,
+                    context.getString(R.string.network_diag_report_export)));
+        } catch (ActivityNotFoundException exception) {
+            UiToast.show(context, context.getString(R.string.network_diag_report_no_app),
+                    android.widget.Toast.LENGTH_LONG);
+        } catch (Exception exception) {
+            UiToast.show(context, context.getString(R.string.network_diag_report_export_failed),
+                    android.widget.Toast.LENGTH_LONG);
         }
     }
 

@@ -174,6 +174,9 @@ public final class TvKeyboardDialog extends AppCompatDialog {
         this.suggestionListener = suggestionListener;
         this.doneListener = doneListener;
         this.voiceListener = voiceListener;
+        // The dialog theme is a static style; without this the keyboard would always use the
+        // default green palette instead of the selected color scheme.
+        FullscreenActivity.applyColorScheme(getContext().getTheme());
         binding = DialogTvKeyboardBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         grid = binding.keyboardGrid;

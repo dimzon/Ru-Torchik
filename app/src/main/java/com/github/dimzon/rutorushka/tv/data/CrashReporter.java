@@ -78,10 +78,23 @@ public final class CrashReporter {
     }
 
     private static boolean sendBlocking(Context context, String report) {
+        return sendBlocking(context, subject(appLabel(context), appVersion(),
+                BuildConfig.VERSION_CODE, signatureFromReport(report)), report);
+    }
+
+    /** Sends a diagnostics log through the same channel used for crash reports. */
+    public static boolean sendDiagnosticLog(Context context, String encodedLog) {
+        Context appContext = context.getApplicationContext();
+        Context sendContext = appContext != null ? appContext : context;
+        String subject = appLabel(sendContext) + " " + appVersion()
+                + " (" + BuildConfig.VERSION_CODE + ") diagnostic";
+        return sendBlocking(sendContext, subject, "diagnostic gzip+base64\n" + encodedLog);
+    }
+
+    private static boolean sendBlocking(Context context, String subject, String report) {
         try {
             JSONObject json = new JSONObject();
-            json.put("_subject", subject(appLabel(context), appVersion(), BuildConfig.VERSION_CODE,
-                    signatureFromReport(report)));
+            json.put("_subject", subject);
             json.put("_captcha", "false");
             json.put("_template", "table");
             json.put("report", report);

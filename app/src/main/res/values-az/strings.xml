@@ -61,6 +61,22 @@
     <string name="network_diagnose">Əlçatanlığı yoxla</string>
     <string name="network_diagnostics_running">Güzgülər yoxlanılır…</string>
     <string name="network_diagnostics_result">Diaqnostika nəticəsi</string>
+    <string name="network_diagnostics_log_title">Ru-Torçik: şəbəkə diaqnostikası jurnalı</string>
+    <string name="network_diag_verdict_success">Bağlantı quruldu: %2$d güzgüdən %1$d-i əlçatandır</string>
+    <string name="network_diag_verdict_failure">Bağlantı qurulmadı: uğurlu güzgülər %1$d / %2$d</string>
+    <string name="network_diag_report_send">Logu göndər</string>
+    <string name="network_diag_report_export">Logu eksport et</string>
+    <string name="network_diag_report_sending">Log göndərilir…</string>
+    <string name="network_diag_report_sent">Log göndərildi</string>
+    <string name="network_diag_report_send_failed">Logu göndərmək mümkün olmadı</string>
+    <string name="network_diag_report_export_failed">Logu saxlamaq mümkün olmadı</string>
+    <string name="network_diag_report_no_app">Faylı göndərmək üçün tətbiq yoxdur</string>
+    <string name="network_diag_report_subject">Ru-Torçik: şəbəkə diaqnostikası %1$s</string>
+    <string name="network_diag_success_title">Bağlantı uğurludur</string>
+    <string name="network_diag_success_send_message">Bağlantı uğurludur. Logu həqiqətən göndərmək istəyirsiniz?</string>
+    <string name="network_diag_success_export_message">Bağlantı uğurludur. Logu həqiqətən eksport etmək istəyirsiniz?</string>
+    <string name="diag_status_ok">uğur</string>
+    <string name="diag_status_fail">xəta</string>
     <string name="network_no_mirror">İşləyən güzgü tapılmadı</string>
     <string name="network_settings_saved">Şəbəkə parametrləri tətbiq edildi</string>
     <string name="msg_press_again_to_exit">Çıxmaq üçün yenidən basın</string>
@@ -73,6 +89,7 @@
     <string name="sort_size_asc">əvvəlcə kiçiklər</string>
     <string name="torrent_font_size_title">İnterfeys ölçüsü</string>
     <string name="torrent_font_size_hint" formatted="false">Diapazon 50–200%; 100% — baza ölçüsü.</string>
+    <string name="playback_title">Oxutma</string>
     <string name="watch_history_settings_title">Baxış tarixçəsi</string>
     <string name="watch_history_clear">Tarixçəni təmizlə</string>
     <string name="watch_history_clear_confirm">TƏMİZLƏ</string>

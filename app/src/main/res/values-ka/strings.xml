@@ -61,6 +61,22 @@
     <string name="network_diagnose">ხელმისაწვდომობის შემოწმება</string>
     <string name="network_diagnostics_running">სარკეების შემოწმება…</string>
     <string name="network_diagnostics_result">დიაგნოსტიკის შედეგი</string>
+    <string name="network_diagnostics_log_title">რუ-ტორჩიკი: ქსელის დიაგნოსტიკის ჟურნალი</string>
+    <string name="network_diag_verdict_success">კავშირი დამყარებულია: ხელმისაწვდომია %1$d სარკე %2$d-დან</string>
+    <string name="network_diag_verdict_failure">კავშირი არ დამყარებულა: წარმატებული სარკეები %1$d / %2$d</string>
+    <string name="network_diag_report_send">ლოგის გაგზავნა</string>
+    <string name="network_diag_report_export">ლოგის ექსპორტი</string>
+    <string name="network_diag_report_sending">ლოგი იგზავნება…</string>
+    <string name="network_diag_report_sent">ლოგი გაგზავნილია</string>
+    <string name="network_diag_report_send_failed">ლოგის გაგზავნა ვერ მოხერხდა</string>
+    <string name="network_diag_report_export_failed">ლოგის შენახვა ვერ მოხერხდა</string>
+    <string name="network_diag_report_no_app">ფაილის გასაგზავნი აპლიკაცია არ არის</string>
+    <string name="network_diag_report_subject">რუ-ტორჩიკი: ქსელის დიაგნოსტიკა %1$s</string>
+    <string name="network_diag_success_title">კავშირი წარმატებულია</string>
+    <string name="network_diag_success_send_message">კავშირი წარმატებულია. დარწმუნებული ხართ, რომ ლოგის გაგზავნა გსურთ?</string>
+    <string name="network_diag_success_export_message">კავშირი წარმატებულია. დარწმუნებული ხართ, რომ ლოგის ექსპორტი გსურთ?</string>
+    <string name="diag_status_ok">წარმატება</string>
+    <string name="diag_status_fail">შეცდომა</string>
     <string name="network_no_mirror">მომუშავე სარკე არ იპოვება</string>
     <string name="network_settings_saved">ქსელის პარამეტრები გამოყენებულია</string>
     <string name="msg_press_again_to_exit">გასასვლელად კიდევ ერთხელ დააჭირეთ</string>
@@ -73,6 +89,7 @@
     <string name="sort_size_asc">ჯერ პატარა ფაილები</string>
     <string name="torrent_font_size_title">ინტერფეისის ზომა</string>
     <string name="torrent_font_size_hint" formatted="false">დიაპაზონი 50–200%; 100% — საბაზო ზომა.</string>
+    <string name="playback_title">დაკვრა</string>
     <string name="watch_history_settings_title">ნახვის ისტორია</string>
     <string name="watch_history_clear">ისტორიის გასუფთავება</string>
     <string name="watch_history_clear_confirm">გასუფთავება</string>

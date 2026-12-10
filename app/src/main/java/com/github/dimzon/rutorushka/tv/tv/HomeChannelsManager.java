@@ -176,6 +176,18 @@ public final class HomeChannelsManager {
         }
     }
 
+    /** Queues the Watch Next update so TV-provider latency never delays playback. */
+    public void syncWatchNextAsync(final TorrentItem item) {
+        if (item == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        try {
+            executor.execute(() -> syncWatchNext(item));
+        } catch (RuntimeException ignored) {
+            // The manager is shutting down with its activity.
+        }
+    }
+
     private List<HomeRow> buildRows() {
         List<HomeRow> rows = new ArrayList<>(3);
         rows.add(new HomeRow(CHANNEL_RECENT, appContext.getString(R.string.channel_recently_opened),

@@ -849,6 +849,10 @@ public final class MainFragment extends Fragment {
         lastFocusedTorrentPosition = 0;
         pendingContentFocus = false;
         contentReadyForSection = false;
+        // A section switch must never inherit the previous section's pending spinner: an
+        // empty search returns before starting its own load and used to spin forever.
+        contentLoadPending = false;
+        showContentLoading(false);
         final int generation = ++loadGeneration;
         categoryAdapter.select(section);
         torrentAdapter.submitList(new ArrayList<>());
@@ -860,6 +864,7 @@ public final class MainFragment extends Fragment {
         }
 
         if (section.isSearch() && currentQuery.trim().isEmpty()) {
+            showEmptyState(R.string.search_empty);
             return;
         }
         if (section.isFavorites() || section.isHistory()) {
@@ -2058,10 +2063,14 @@ public final class MainFragment extends Fragment {
         blockHorizontalKeys(b.settingsFontValue);
 
         b.settingsColorSchemeValue.setNextFocusUpId(R.id.settings_font_value);
-        b.settingsColorSchemeValue.setNextFocusDownId(R.id.settings_mirror_value);
+        b.settingsColorSchemeValue.setNextFocusDownId(R.id.settings_prefer_torrserve);
         blockHorizontalKeys(b.settingsColorSchemeValue);
 
-        b.settingsMirrorValue.setNextFocusUpId(R.id.settings_color_scheme_value);
+        b.settingsPreferTorrserve.setNextFocusUpId(R.id.settings_color_scheme_value);
+        b.settingsPreferTorrserve.setNextFocusDownId(R.id.settings_mirror_value);
+        blockHorizontalKeys(b.settingsPreferTorrserve);
+
+        b.settingsMirrorValue.setNextFocusUpId(R.id.settings_prefer_torrserve);
         b.settingsMirrorValue.setNextFocusDownId(R.id.settings_dns_value);
         blockHorizontalKeys(b.settingsMirrorValue);
 
@@ -2088,13 +2097,9 @@ public final class MainFragment extends Fragment {
         b.settingsProxyPassword.setNextFocusDownId(R.id.settings_tls_trust_all);
 
         b.settingsTlsTrustAll.setNextFocusUpId(R.id.settings_proxy_password);
-        b.settingsTlsTrustAll.setNextFocusDownId(R.id.settings_prefer_torrserve);
+        b.settingsTlsTrustAll.setNextFocusDownId(R.id.settings_network_diagnose);
 
-        b.settingsPreferTorrserve.setNextFocusUpId(R.id.settings_tls_trust_all);
-        b.settingsPreferTorrserve.setNextFocusDownId(R.id.settings_network_diagnose);
-        blockHorizontalKeys(b.settingsPreferTorrserve);
-
-        b.settingsNetworkDiagnose.setNextFocusUpId(R.id.settings_prefer_torrserve);
+        b.settingsNetworkDiagnose.setNextFocusUpId(R.id.settings_tls_trust_all);
         b.settingsNetworkDiagnose.setNextFocusDownId(R.id.settings_history_clear);
         b.settingsNetworkDiagnose.setNextFocusRightId(R.id.settings_network_apply);
         blockKeys(b.settingsNetworkDiagnose, KeyEvent.KEYCODE_DPAD_LEFT);
@@ -2182,8 +2187,19 @@ public final class MainFragment extends Fragment {
         } else if (hasHidden) {
             networkDown = R.id.settings_restore_sections;
         }
-        b.settingsNetworkDiagnose.setNextFocusDownId(networkDown);
-        b.settingsNetworkApply.setNextFocusDownId(networkDown);
+        boolean reportVisible = b.settingsNetworkReportRow.getVisibility() == View.VISIBLE;
+        int afterNetwork = reportVisible ? R.id.settings_network_report_send : networkDown;
+        b.settingsNetworkDiagnose.setNextFocusDownId(afterNetwork);
+        b.settingsNetworkApply.setNextFocusDownId(afterNetwork);
+
+        b.settingsNetworkReportSend.setNextFocusUpId(R.id.settings_network_diagnose);
+        b.settingsNetworkReportSend.setNextFocusDownId(networkDown);
+        b.settingsNetworkReportSend.setNextFocusRightId(R.id.settings_network_report_export);
+        blockKeys(b.settingsNetworkReportSend, KeyEvent.KEYCODE_DPAD_LEFT);
+        b.settingsNetworkReportExport.setNextFocusUpId(R.id.settings_network_apply);
+        b.settingsNetworkReportExport.setNextFocusDownId(networkDown);
+        b.settingsNetworkReportExport.setNextFocusLeftId(R.id.settings_network_report_send);
+        blockKeys(b.settingsNetworkReportExport, KeyEvent.KEYCODE_DPAD_RIGHT);
 
         b.settingsRestoreSections.setNextFocusUpId(hasHistory
                 ? R.id.settings_history_clear : R.id.settings_network_apply);
@@ -2208,6 +2224,13 @@ public final class MainFragment extends Fragment {
                 ? R.id.settings_web_remote_qr_button : R.id.settings_repository_qr_button);
         b.settingsRepositoryQrButton.setNextFocusUpId(remoteEnabled
                 ? R.id.settings_web_remote_regenerate : R.id.settings_web_remote_switch);
+    }
+
+    /** Recomputes visibility-dependent focus links after the network diagnostics UI changes. */
+    void refreshSettingsFocusTargets() {
+        if (settingsVisible) {
+            updateSettingsFocusTargets(settingsBinding);
+        }
     }
 
     private static void blockHorizontalKeys(View view) {

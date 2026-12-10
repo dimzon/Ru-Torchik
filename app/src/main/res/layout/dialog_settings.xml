@@ -85,6 +85,37 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
                 android:layout_marginBottom="6dp"
+                android:text="@string/playback_title"
+                android:textColor="?attr/uiTextPrimary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/prefer_torrserve"
+                    android:textColor="?attr/uiTextSecondary"
+                    android:textSize="16sp" />
+
+                <Switch
+                    android:id="@+id/settings_prefer_torrserve"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:focusable="true" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:layout_marginBottom="6dp"
                 android:text="@string/network_title"
                 android:textColor="?attr/uiTextPrimary"
                 android:textSize="20sp"
@@ -243,27 +274,15 @@
                 android:textColor="@color/warning"
                 android:textSize="13sp" />
 
-            <LinearLayout
+            <TextView
+                android:id="@+id/settings_network_verdict"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="6dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/prefer_torrserve"
-                    android:textColor="?attr/uiTextSecondary"
-                    android:textSize="16sp" />
-
-                <Switch
-                    android:id="@+id/settings_prefer_torrserve"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:focusable="true" />
-            </LinearLayout>
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:textColor="@color/seed"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/settings_network_status"
@@ -302,6 +321,41 @@
                     android:background="@drawable/bg_action_button"
                     android:backgroundTint="@null"
                     android:text="@string/network_apply"
+                    android:textColor="?attr/uiTextPrimary"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/settings_network_report_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <Button
+                    android:id="@+id/settings_network_report_send"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:minHeight="0dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_action_button"
+                    android:backgroundTint="@null"
+                    android:text="@string/network_diag_report_send"
+                    android:textColor="?attr/uiTextPrimary"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/settings_network_report_export"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:minHeight="0dp"
+                    android:layout_marginStart="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_action_button"
+                    android:backgroundTint="@null"
+                    android:text="@string/network_diag_report_export"
                     android:textColor="?attr/uiTextPrimary"
                     android:textSize="14sp" />
             </LinearLayout>

@@ -13,8 +13,10 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorCompletionService;
@@ -31,7 +33,8 @@ import okhttp3.ResponseBody;
 /**
  * Automatic mirror discovery: tries the direct TLS path, then the KVN fallback,
  * then plain HTTP as a last resort. All knobs live in ProbeConfig on the
- * classpath. Nothing here is user-visible; the winning pair is cached.
+ * classpath. The winning pair is cached; the optional diagnostic listener
+ * receives the SNI/IP probe journal used by the settings diagnostics screen.
  *
  * <p>Two things here are intentional and must not be "simplified":</p>
  * <ul>
@@ -54,16 +57,28 @@ public final class MirrorProber {
     private final NetworkClient client;
     private final ProbeConfig config;
     private final ExecutorService executor;
+    private final NetworkClient.DiagnosticListener listener;
 
     public MirrorProber(NetworkClient client) {
+        this(client, null);
+    }
+
+    public MirrorProber(NetworkClient client, NetworkClient.DiagnosticListener listener) {
         this.client = client;
         this.config = ProbeConfig.get();
+        this.listener = listener;
         this.executor = Executors.newFixedThreadPool(Math.max(2, config.parallel()),
                 runnable -> {
                     Thread thread = new Thread(runnable, "rutor-mirror-probe");
                     thread.setDaemon(true);
                     return thread;
                 });
+    }
+
+    private void log(String message) {
+        if (listener != null) {
+            listener.onDiagnosticLog(message);
+        }
     }
 
     /** Result of one successful probe. */
@@ -82,7 +97,8 @@ public final class MirrorProber {
 
         @Override
         public String toString() {
-            return stage + " " + baseUrl + (address == null ? "" : " [" + address + "]");
+            return stage + " " + baseUrl
+                    + (address == null ? "" : " [" + addressText(address) + "]");
         }
     }
 
@@ -100,17 +116,27 @@ public final class MirrorProber {
         long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(config.totalDeadlineMs());
         List<InetAddress> ips = buildIpPool();
+        log("mirror address pool: " + ips.size() + " " + addressList(ips));
+        log("strategy priority: " + config.order() + ", deadline "
+                + config.totalDeadlineMs() + " ms, probe timeout "
+                + config.probeTimeoutMs() + " ms");
         if (ips.isEmpty()) {
+            log("mirror address pool is empty");
             return null;
         }
         List<Stage> stages = new ArrayList<Stage>();
         for (String name : config.order()) {
-            List<Callable<Choice>> stageProbes = probesFor(name, ips);
+            Stage stage = new Stage(name);
+            List<Callable<Choice>> stageProbes = probesFor(name, ips, stage);
             if (!stageProbes.isEmpty()) {
-                stages.add(new Stage(stageProbes));
+                stage.probes = stageProbes;
+                stage.pending = stageProbes.size();
+                stages.add(stage);
+                log("stage " + name + ": " + stageProbes.size() + " probes");
             }
         }
         if (stages.isEmpty()) {
+            log("no mirror probes configured");
             return null;
         }
         try {
@@ -134,12 +160,14 @@ public final class MirrorProber {
             while (completed < submitted) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
+                    log("mirror probe deadline reached");
                     break;
                 }
                 try {
                     Future<StageChoice> future =
                             completion.poll(remaining, TimeUnit.NANOSECONDS);
                     if (future == null) {
+                        log("mirror probe deadline reached");
                         break;
                     }
                     completed++;
@@ -155,34 +183,80 @@ public final class MirrorProber {
                     break;
                 } catch (Exception exception) {
                     Log.w(TAG, "Probe task failed: " + exception);
+                    log("probe task failed: " + exception.getClass().getSimpleName()
+                            + (exception.getMessage() == null ? "" : ": " + exception.getMessage()));
                 }
                 Choice selected = selectByPriority(stages);
                 if (selected != null) {
                     Log.i(TAG, "Selected " + selected);
+                    log("selected " + selected.stage + ": " + selected.baseUrl
+                            + (selected.address == null ? ""
+                            : " [" + addressText(selected.address) + "]"));
+                    logStageSummary(stages);
                     return selected;
                 }
             }
         } finally {
             executor.shutdownNow();
+            if (listener != null) {
+                try {
+                    // Interrupted probes usually finish within a few hundred milliseconds;
+                    // waiting briefly lets the diagnostics journal record their final outcomes.
+                    executor.awaitTermination(1, TimeUnit.SECONDS);
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
         Choice fallback = firstCompletedChoice(stages);
         if (fallback != null) {
             Log.i(TAG, "Selected " + fallback);
+            log("selected after deadline " + fallback.stage + ": " + fallback.baseUrl
+                    + (fallback.address == null ? ""
+                    : " [" + addressText(fallback.address) + "]"));
+        } else {
+            log("no working strategy found");
         }
+        logStageSummary(stages);
         return fallback;
     }
 
+    /** Explains every strategy: winner, exhausted failure reasons, or abandoned probes. */
+    private void logStageSummary(List<Stage> stages) {
+        log("strategy summary:");
+        for (Stage stage : stages) {
+            if (stage.choice != null) {
+                log("  " + stage.name + ": OK " + stage.choice.baseUrl
+                        + (stage.choice.address == null ? ""
+                        : " [" + addressText(stage.choice.address) + "]")
+                        + "; " + stage.completed() + "/" + stage.probes.size()
+                        + " probes completed; failures: " + stage.failureSummary());
+                continue;
+            }
+            if (stage.pending > 0) {
+                log("  " + stage.name + ": INCOMPLETE (" + stage.completed() + "/"
+                        + stage.probes.size() + " completed, " + stage.pending
+                        + " abandoned); failures: " + stage.failureSummary());
+            } else {
+                log("  " + stage.name + ": FAIL (" + stage.completed() + "/"
+                        + stage.probes.size() + " completed); failures: "
+                        + stage.failureSummary());
+            }
+        }
+    }
+
     /** Builds the probes of one stage over the whole shared address pool. */
-    private List<Callable<Choice>> probesFor(String stage, List<InetAddress> ips) {
+    private List<Callable<Choice>> probesFor(String stageName, List<InetAddress> ips,
+                                             Stage stage) {
         List<Callable<Choice>> result = new ArrayList<Callable<Choice>>();
-        if ("plain_http".equals(stage)) {
+        if ("plain_http".equals(stageName)) {
             for (String host : config.httpHosts()) {
                 for (InetAddress ip : ips) {
-                    result.add(new HttpProbe(host, ip));
+                    result.add(new HttpProbe(host, ip, stage));
                 }
             }
-        } else if ("direct_tls".equals(stage) || "kvn_tls".equals(stage)) {
-            boolean kvn = "kvn_tls".equals(stage);
+        } else if ("direct_tls".equals(stageName) || "kvn_tls".equals(stageName)) {
+            boolean kvn = "kvn_tls".equals(stageName);
             // Keep http-only mirrors in this list and keep using the shared
             // pool: https://6tor.org sent to a rutor.info address changes the
             // SNI while the response still carries a rutor certificate. That
@@ -190,7 +264,7 @@ public final class MirrorProber {
             // its own resolved addresses.
             for (String sni : config.sni()) {
                 for (InetAddress ip : ips) {
-                    result.add(new TlsProbe(sni, ip, kvn));
+                    result.add(new TlsProbe(sni, ip, kvn, stage));
                 }
             }
         }
@@ -222,13 +296,46 @@ public final class MirrorProber {
 
     /** One stage and its outstanding probes. */
     private static final class Stage {
-        private final List<Callable<Choice>> probes;
+        private final String name;
+        private List<Callable<Choice>> probes;
         private int pending;
         private Choice choice;
+        private int successes;
+        private final Map<String, Integer> failures = new LinkedHashMap<String, Integer>();
 
-        Stage(List<Callable<Choice>> probes) {
-            this.probes = probes;
-            this.pending = probes.size();
+        Stage(String name) {
+            this.name = name;
+        }
+
+        synchronized void recordSuccess() {
+            successes++;
+        }
+
+        synchronized void recordFailure(String reason) {
+            Integer count = failures.get(reason);
+            failures.put(reason, count == null ? 1 : count + 1);
+        }
+
+        synchronized int completed() {
+            int failed = 0;
+            for (int count : failures.values()) {
+                failed += count;
+            }
+            return successes + failed;
+        }
+
+        synchronized String failureSummary() {
+            if (failures.isEmpty()) {
+                return "none";
+            }
+            StringBuilder result = new StringBuilder();
+            for (Map.Entry<String, Integer> entry : failures.entrySet()) {
+                if (result.length() > 0) {
+                    result.append(", ");
+                }
+                result.append(entry.getKey()).append('=').append(entry.getValue());
+            }
+            return result.toString();
         }
     }
 
@@ -257,6 +364,8 @@ public final class MirrorProber {
                 return new StageChoice(stage, delegate.call());
             } catch (Exception exception) {
                 Log.w(TAG, "Probe task failed: " + exception);
+                stage.recordFailure("probe crash: "
+                        + exception.getClass().getSimpleName());
                 return new StageChoice(stage, null);
             }
         }
@@ -271,9 +380,9 @@ public final class MirrorProber {
     private List<InetAddress> buildIpPool() {
         Set<InetAddress> unique = new LinkedHashSet<InetAddress>();
         if (config.useJsonIps()) {
-            for (InetAddress address : KnownIps.mirrorAddresses()) {
-                unique.add(address);
-            }
+            List<InetAddress> known = new ArrayList<InetAddress>(KnownIps.mirrorAddresses());
+            unique.addAll(known);
+            log("pool json: " + known.size() + " " + addressList(known));
         }
         if (config.useDnsIps()) {
             for (String sni : config.sni()) {
@@ -284,9 +393,12 @@ public final class MirrorProber {
             DohResolver resolver = new DohResolver(client.appContext());
             for (String sni : config.sni()) {
                 try {
-                    unique.addAll(resolver.resolve(sni));
-                } catch (Exception ignored) {
-                    // DoH is best-effort; other sources may still supply addresses.
+                    List<InetAddress> resolved = resolver.resolve(sni);
+                    unique.addAll(resolved);
+                    log("pool doh " + sni + " -> " + addressList(resolved));
+                } catch (Exception exception) {
+                    log("pool doh " + sni + " -> failed: "
+                            + exception.getClass().getSimpleName());
                 }
             }
         }
@@ -301,9 +413,13 @@ public final class MirrorProber {
 
     private void addResolved(Set<InetAddress> pool, String host) {
         try {
-            pool.addAll(client.resolveHost(host));
-        } catch (UnknownHostException ignored) {
+            List<InetAddress> resolved = client.resolveHost(host);
+            pool.addAll(resolved);
+            log("pool dns " + host + " -> " + addressList(resolved));
+        } catch (UnknownHostException exception) {
             // The static and DoH lists may still know this host.
+            log("pool dns " + host + " -> failed: "
+                    + exception.getClass().getSimpleName());
         }
     }
 
@@ -335,11 +451,13 @@ public final class MirrorProber {
         private final String sni;
         private final InetAddress address;
         private final boolean kvn;
+        private final Stage stage;
 
-        TlsProbe(String sni, InetAddress address, boolean kvn) {
+        TlsProbe(String sni, InetAddress address, boolean kvn, Stage stage) {
             this.sni = sni;
             this.address = address;
             this.kvn = kvn;
+            this.stage = stage;
         }
 
         @Override
@@ -354,12 +472,23 @@ public final class MirrorProber {
                                 request, config.probeTimeoutMs(), sni, address);
                 try (Response response = call.execute()) {
                     if (isCatalog(response)) {
+                        stage.recordSuccess();
+                        log("OK " + url + " [" + addressText(address) + "] "
+                                + (kvn ? "kvn_tls" : "direct_tls"));
                         return new Choice("https://" + sni, address,
                                 kvn ? "kvn_tls" : "direct_tls", sni);
                     }
+                    String reason = "HTTP " + response.code() + " without catalog";
+                    stage.recordFailure(reason);
+                    log("rejected " + url + " [" + addressText(address) + "] " + reason);
                 }
             } catch (Exception exception) {
                 Log.d(TAG, "TLS probe failed " + sni + " [" + address + "]: " + exception);
+                String reason = failureReason(exception);
+                stage.recordFailure(reason);
+                log("FAIL " + url + " [" + addressText(address) + "] " + reason + ": "
+                        + (exception.getMessage() == null
+                                ? exception.getClass().getSimpleName() : exception.getMessage()));
             }
             return null;
         }
@@ -368,10 +497,12 @@ public final class MirrorProber {
     private final class HttpProbe implements Callable<Choice> {
         private final String host;
         private final InetAddress address;
+        private final Stage stage;
 
-        HttpProbe(String host, InetAddress address) {
+        HttpProbe(String host, InetAddress address, Stage stage) {
             this.host = host;
             this.address = address;
+            this.stage = stage;
         }
 
         @Override
@@ -383,13 +514,54 @@ public final class MirrorProber {
                         request, config.probeTimeoutMs(), host, address);
                 try (Response response = call.execute()) {
                     if (isCatalog(response)) {
+                        stage.recordSuccess();
+                        log("OK " + url + " [" + addressText(address) + "] plain_http");
                         return new Choice("http://" + host, address, "plain_http", host);
                     }
+                    String reason = "HTTP " + response.code() + " without catalog";
+                    stage.recordFailure(reason);
+                    log("rejected " + url + " [" + addressText(address) + "] " + reason);
                 }
             } catch (Exception exception) {
                 Log.d(TAG, "HTTP probe failed " + host + " [" + address + "]: " + exception);
+                String reason = failureReason(exception);
+                stage.recordFailure(reason);
+                log("FAIL " + url + " [" + addressText(address) + "] " + reason + ": "
+                        + (exception.getMessage() == null
+                                ? exception.getClass().getSimpleName() : exception.getMessage()));
             }
             return null;
         }
+    }
+
+    private static String addressText(InetAddress address) {
+        return address == null ? "" : address.getHostAddress();
+    }
+
+    private static String addressList(List<InetAddress> addresses) {
+        StringBuilder result = new StringBuilder();
+        for (InetAddress address : addresses) {
+            if (result.length() > 0) {
+                result.append(',');
+            }
+            result.append(addressText(address));
+        }
+        return result.toString();
+    }
+
+    /** Short strategy-independent reason used in the per-stage summary. */
+    private static String failureReason(Exception exception) {        if (exception instanceof java.net.SocketTimeoutException) {
+            return "timeout";
+        }
+        if (exception instanceof javax.net.ssl.SSLException) {
+            return "TLS " + exception.getClass().getSimpleName();
+        }
+        if (exception instanceof java.net.UnknownHostException) {
+            return "DNS " + exception.getClass().getSimpleName();
+        }
+        if (exception instanceof java.net.ConnectException) {
+            return "connect " + exception.getClass().getSimpleName();
+        }
+        return exception.getClass().getSimpleName();
     }
 }

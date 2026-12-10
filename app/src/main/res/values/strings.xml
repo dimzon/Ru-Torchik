@@ -61,6 +61,22 @@
     <string name="network_diagnose">Проверить доступ</string>
     <string name="network_diagnostics_running">Проверка зеркал…</string>
     <string name="network_diagnostics_result">Результат диагностики</string>
+    <string name="network_diagnostics_log_title">Ру-Торчик: журнал диагностики сети</string>
+    <string name="network_diag_verdict_success">Соединение установлено: доступно %1$d из %2$d зеркал</string>
+    <string name="network_diag_verdict_failure">Соединение не установлено: успешных зеркал %1$d из %2$d</string>
+    <string name="network_diag_report_send">Отправить лог</string>
+    <string name="network_diag_report_export">Экспорт лога</string>
+    <string name="network_diag_report_sending">Отправка лога…</string>
+    <string name="network_diag_report_sent">Лог отправлен</string>
+    <string name="network_diag_report_send_failed">Не удалось отправить лог</string>
+    <string name="network_diag_report_export_failed">Не удалось сохранить лог</string>
+    <string name="network_diag_report_no_app">Нет приложения для отправки файла</string>
+    <string name="network_diag_report_subject">Ру-Торчик: диагностика сети %1$s</string>
+    <string name="network_diag_success_title">Соединение успешное</string>
+    <string name="network_diag_success_send_message">Соединение успешное. Вы точно уверены, что хотите отправить лог?</string>
+    <string name="network_diag_success_export_message">Соединение успешное. Вы точно уверены, что хотите экспортировать лог?</string>
+    <string name="diag_status_ok">успех</string>
+    <string name="diag_status_fail">ошибка</string>
     <string name="network_no_mirror">Рабочее зеркало не найдено</string>
     <string name="network_settings_saved">Сетевые настройки применены</string>
     <string name="msg_press_again_to_exit">Нажмите ещё раз для выхода</string>
@@ -73,6 +89,7 @@
     <string name="sort_size_asc">сначала маленькие</string>
     <string name="torrent_font_size_title">Размер интерфейса</string>
     <string name="torrent_font_size_hint" formatted="false">Диапазон 50–200%; 100% — базовый размер.</string>
+    <string name="playback_title">Воспроизведение</string>
     <string name="watch_history_settings_title">История просмотра</string>
     <string name="watch_history_clear">Очистить историю</string>
     <string name="watch_history_clear_confirm">ОЧИСТИТЬ</string>
