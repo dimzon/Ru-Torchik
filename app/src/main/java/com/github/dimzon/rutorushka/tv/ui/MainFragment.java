@@ -1,6 +1,7 @@
 package com.github.dimzon.rutorushka.tv.ui;
 
 import android.Manifest;
+import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
@@ -22,6 +23,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
+import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -134,6 +136,8 @@ public final class MainFragment extends Fragment {
     /** True while the settled section is still fetching its first page. */
     private boolean contentLoadPending;
     private int categoryPanelExpandedWidth;
+    @Nullable
+    private ObjectAnimator contentLoadingAnimator;
     private final ViewTreeObserver.OnGlobalFocusChangeListener focusChangeListener =
             this::onGlobalFocusChanged;
     private final List<Dialog> shownDialogs = new ArrayList<>();
@@ -359,6 +363,11 @@ public final class MainFragment extends Fragment {
                 which -> selectSearchSort(SORTS[which], renderSearchSort)));
         binding.searchButton.setOnClickListener(v -> submitSearch());
         binding.voiceSearchButton.setOnClickListener(v -> launchVoiceSearch());
+        contentLoadingAnimator = ObjectAnimator.ofFloat(
+                binding.contentLoadingIcon, View.ROTATION, 0f, 360f);
+        contentLoadingAnimator.setDuration(1800L);
+        contentLoadingAnimator.setRepeatCount(ObjectAnimator.INFINITE);
+        contentLoadingAnimator.setInterpolator(new LinearInterpolator());
     }
 
     private static boolean startsWithWord(String text, String query) {
@@ -1606,6 +1615,7 @@ public final class MainFragment extends Fragment {
         binding.emptyState.setVisibility(View.GONE);
         binding.pageContainer.setVisibility(View.GONE);
         binding.contentLoading.setVisibility(View.GONE);
+        stopContentLoadingAnimation();
         binding.settingsPanel.setVisibility(View.VISIBLE);
         if (focusContent) {
             binding.settingsPanel.post(() -> focusSettingsPanel(settingsBinding));
@@ -2276,6 +2286,11 @@ public final class MainFragment extends Fragment {
         binding.searchPanel.setVisibility(searchVisibilityBeforeSettings);
         binding.contentLoading.setVisibility(contentLoadPending
                 ? View.VISIBLE : View.GONE);
+        if (contentLoadPending) {
+            startContentLoadingAnimation();
+        } else {
+            stopContentLoadingAnimation();
+        }
         binding.categoryList.setNextFocusRightId(R.id.torrent_list);
         if (pendingEmptyStateMessage >= 0) {
             showEmptyState(pendingEmptyStateMessage);
@@ -2472,6 +2487,26 @@ public final class MainFragment extends Fragment {
         if (show) {
             binding.torrentList.setVisibility(View.GONE);
             binding.emptyState.setVisibility(View.GONE);
+            startContentLoadingAnimation();
+        } else {
+            stopContentLoadingAnimation();
+        }
+    }
+
+    private void startContentLoadingAnimation() {
+        if (contentLoadingAnimator == null || contentLoadingAnimator.isStarted()) {
+            return;
+        }
+        binding.contentLoadingIcon.setRotation(0f);
+        contentLoadingAnimator.start();
+    }
+
+    private void stopContentLoadingAnimation() {
+        if (contentLoadingAnimator != null) {
+            contentLoadingAnimator.cancel();
+        }
+        if (binding != null) {
+            binding.contentLoadingIcon.setRotation(0f);
         }
     }
 
@@ -2554,6 +2589,8 @@ public final class MainFragment extends Fragment {
         pendingHideSection = null;
         sectionState = null;
         visibleSections.clear();
+        stopContentLoadingAnimation();
+        contentLoadingAnimator = null;
         binding = null;
         super.onDestroyView();
     }
