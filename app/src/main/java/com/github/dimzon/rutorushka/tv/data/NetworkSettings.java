@@ -33,6 +33,7 @@ public final class NetworkSettings {
     private static final String KEY_PROXY_PASSWORD = "proxy_password";
     private static final String KEY_PREFERRED_MIRROR = "preferred_mirror";
     private static final String KEY_TRUST_ALL_TLS = "trust_all_tls";
+    private static final String KEY_AUTO_SNI = "auto_sni";
     private static final String AUTO_MIRROR = "auto";
     private static volatile List<String> mirrorCache;
 
@@ -45,7 +46,7 @@ public final class NetworkSettings {
      * historical persisted name so older builds can still read it.
      */
     public enum NetworkMode {
-        OFF, HTTP, SOCKS, DIRECT
+        OFF, HTTP, SOCKS, DIRECT, ANTIZAPRET
     }
 
     /** Immutable snapshot of all settings used to construct a network client. */
@@ -60,16 +61,17 @@ public final class NetworkSettings {
         public final String proxyPassword;
         public final String preferredMirror;
         public final boolean trustAllTls;
+        public final String autoSni;
 
         public Config() {
             this(DnsProvider.SYSTEM, "", "", NetworkMode.OFF, "", 8080, "", "",
-                    AUTO_MIRROR, false);
+                    AUTO_MIRROR, false, defaultAutoSni());
         }
 
         public Config(DnsProvider dnsProvider, String customDnsPrimary,
                       String customDnsSecondary, NetworkMode mode, String proxyHost,
                       int proxyPort, String proxyUsername, String proxyPassword,
-                      String preferredMirror, boolean trustAllTls) {
+                      String preferredMirror, boolean trustAllTls, String autoSni) {
             this.dnsProvider = dnsProvider == null ? DnsProvider.SYSTEM : dnsProvider;
             this.customDnsPrimary = emptyIfNull(customDnsPrimary);
             this.customDnsSecondary = emptyIfNull(customDnsSecondary);
@@ -81,6 +83,7 @@ public final class NetworkSettings {
         this.preferredMirror = preferredMirror == null || preferredMirror.trim().isEmpty()
                 ? AUTO_MIRROR : preferredMirror.trim();
             this.trustAllTls = trustAllTls;
+            this.autoSni = emptyIfNull(autoSni);
         }
 
         public Builder toBuilder() {
@@ -94,7 +97,8 @@ public final class NetworkSettings {
                     .proxyUsername(proxyUsername)
                     .proxyPassword(proxyPassword)
                     .preferredMirror(preferredMirror)
-                    .trustAllTls(trustAllTls);
+                    .trustAllTls(trustAllTls)
+                    .autoSni(autoSni);
         }
 
         @Override
@@ -112,14 +116,15 @@ public final class NetworkSettings {
                     && proxyUsername.equals(config.proxyUsername)
                     && proxyPassword.equals(config.proxyPassword)
                     && preferredMirror.equals(config.preferredMirror)
-                    && trustAllTls == config.trustAllTls;
+                    && trustAllTls == config.trustAllTls
+                    && autoSni.equals(config.autoSni);
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(dnsProvider, customDnsPrimary, customDnsSecondary,
                     mode, proxyHost, proxyPort, proxyUsername, proxyPassword,
-                    preferredMirror, trustAllTls);
+                    preferredMirror, trustAllTls, autoSni);
         }
     }
 
@@ -135,6 +140,7 @@ public final class NetworkSettings {
         private String proxyPassword = "";
         private String preferredMirror = AUTO_MIRROR;
         private boolean trustAllTls;
+        private String autoSni = defaultAutoSni();
 
         public Builder dnsProvider(DnsProvider value) {
             dnsProvider = value;
@@ -186,10 +192,15 @@ public final class NetworkSettings {
             return this;
         }
 
+        public Builder autoSni(String value) {
+            autoSni = value;
+            return this;
+        }
+
         public Config build() {
             return new Config(dnsProvider, customDnsPrimary, customDnsSecondary,
                     mode, proxyHost, proxyPort, proxyUsername, proxyPassword,
-                    preferredMirror, trustAllTls);
+                    preferredMirror, trustAllTls, autoSni);
         }
     }
 
@@ -216,7 +227,10 @@ public final class NetworkSettings {
                 preferences.getString(KEY_PROXY_USERNAME, ""),
                 preferences.getString(KEY_PROXY_PASSWORD, ""),
                 preferredMirrorValue(preferences.getString(KEY_PREFERRED_MIRROR, null)),
-                preferences.getBoolean(KEY_TRUST_ALL_TLS, false));
+                preferences.getBoolean(KEY_TRUST_ALL_TLS, false),
+                preferences.contains(KEY_AUTO_SNI)
+                        ? preferences.getString(KEY_AUTO_SNI, "")
+                        : defaultAutoSni());
     }
 
     public static void save(Context context, Config config) {
@@ -236,6 +250,7 @@ public final class NetworkSettings {
                 .putString(KEY_PROXY_PASSWORD, config.proxyPassword)
                 .putString(KEY_PREFERRED_MIRROR, config.preferredMirror)
                 .putBoolean(KEY_TRUST_ALL_TLS, config.trustAllTls)
+                .putString(KEY_AUTO_SNI, config.autoSni)
                 .apply();
     }
 
@@ -346,6 +361,21 @@ public final class NetworkSettings {
             }
         }
         return true;
+    }
+
+    private static String defaultAutoSni() {
+        List<String> values = ProbeConfig.get().extraSni();
+        StringBuilder result = new StringBuilder();
+        for (String value : values) {
+            if (value == null || value.trim().isEmpty()) {
+                continue;
+            }
+            if (result.length() > 0) {
+                result.append(", ");
+            }
+            result.append(value.trim());
+        }
+        return result.toString();
     }
 
     public static List<String> mirrors(Context context) {

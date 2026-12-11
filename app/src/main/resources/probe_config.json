@@ -1,5 +1,6 @@
 {
   "sni": ["6tor.org", "rutor.lib", "rutor.is", "rutor.info"],
+  "extra_sni": ["ads.x5.ru", "4pda.to"],
   "http_hosts": ["6tor.org", "rutor.lib"],
   "ip_sources": {
     "json": true,
@@ -7,7 +8,7 @@
     "doh": true
   },
   "ip_exclude_hosts": ["cloudflare-dns.com", "dns.google"],
-  "order": ["direct_tls", "kvn_tls", "plain_http"],
+  "order": ["direct_tls", "plain_http"],
   "limits": {
     "connect_timeout_ms": 8000,
     "probe_timeout_ms": 8000,

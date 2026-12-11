@@ -31,6 +31,8 @@
     <string name="behavior_title">Поведение</string>
     <string name="settings_remember_section_title">Запоминать последний раздел</string>
     <string name="settings_remember_section_summary">При запуске открывать раздел, на котором вы остановились</string>
+    <string name="settings_home_recommendations_title">Рекомендации на главном экране</string>
+    <string name="settings_home_recommendations_summary">Показывать недавние, избранное и историю просмотра как каналы на главном экране ТВ</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">Шрифт интерфейса</string>
     <string name="font_system">Системный</string>
@@ -49,10 +51,12 @@
     <string name="dns_custom">Свой DNS</string>
     <string name="custom_dns_primary">Основной DNS (IP)</string>
     <string name="custom_dns_secondary">Запасной DNS (IP)</string>
+    <string name="auto_sni_hint">Дополнительные SNI (через запятую или пробел)</string>
     <string name="proxy_title">Прокси</string>
     <string name="proxy_off">Автоматический обход</string>
     <string name="proxy_type">Режим</string>
     <string name="proxy_http">Прокси HTTP(S)</string>
+    <string name="proxy_antizapret">Прокси АнтиЗапрет</string>
     <string name="proxy_socks">Прокси SOCKS</string>
     <string name="proxy_direct">Напрямую</string>
     <string name="proxy_host">Хост или IP</string>

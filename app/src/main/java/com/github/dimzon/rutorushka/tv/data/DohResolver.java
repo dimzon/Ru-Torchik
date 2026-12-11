@@ -1,19 +1,25 @@
-package com.github.dimzon.rutorushka.tv.kvn;
+package com.github.dimzon.rutorushka.tv.data;
 
 import android.content.Context;
-
-import com.github.dimzon.rutorushka.tv.data.KnownIps;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
 import okhttp3.Call;
 import okhttp3.Dns;
 import okhttp3.MediaType;
@@ -25,12 +31,9 @@ import okhttp3.Response;
 /**
  * DNS-over-HTTPS resolver (RFC 8484 POST).
  *
- * The DoH connection itself is HTTPS, so it is sent through the very same
- * fragmenting SocketFactory as the target traffic. To avoid recursion, this
- * client has its own tiny bootstrap Dns that uses the shared known-IP list
- * with built-in addresses as a fallback: it never calls back into DohDns.
- * OkHttp still uses the URL hostname for SNI and certificate verification,
- * so connecting to a literal resolver IP with a hostname URL is safe.
+ * The connection keeps the real resolver hostname in the URL and Host header,
+ * but presents a neutral SNI. Both supported resolvers return a certificate
+ * valid for the URL host even when SNI differs, so strict verification stays on.
  */
 public final class DohResolver {
 
@@ -48,12 +51,34 @@ public final class DohResolver {
     }
 
     public DohResolver(Context context) {
-        client = new OkHttpClient.Builder()
+        client = buildClient(context);
+    }
+
+    private static OkHttpClient buildClient(Context context) {
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .dns(new BootstrapDns(context))
-                .socketFactory(new FragmentingSocketFactory())
                 .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .build();
+                .readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        try {
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            X509TrustManager trustManager = MirrorTrustManager.platformManager();
+            sslContext.init(null, new TrustManager[]{trustManager}, new SecureRandom());
+            SSLSocketFactory factory = sslContext.getSocketFactory();
+            builder.sslSocketFactory(new SniSocketFactory(factory, randomSni()), trustManager);
+        } catch (Exception ignored) {
+            // Fall back to the platform TLS setup with the real SNI.
+        }
+        return builder.build();
+    }
+
+    private static String randomSni() {
+        String alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        StringBuilder label = new StringBuilder(14);
+        for (int index = 0; index < 14; index++) {
+            label.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        }
+        return label.append(".by").toString();
     }
 
     public List<InetAddress> resolve(String host) {
@@ -64,7 +89,7 @@ public final class DohResolver {
                     return addresses;
                 }
             } catch (Exception e) {
-                if (Boolean.getBoolean("kvn.debug")) {
+                if (Boolean.getBoolean("doh.debug")) {
                     System.err.println("DoH " + server + " failed: " + e);
                 }
             }
@@ -209,6 +234,8 @@ public final class DohResolver {
             if ("cloudflare-dns.com".equalsIgnoreCase(hostname)) {
                 result.add(InetAddress.getByName("1.1.1.1"));
                 result.add(InetAddress.getByName("1.0.0.1"));
+                result.add(InetAddress.getByName("162.159.36.1"));
+                result.add(InetAddress.getByName("162.159.46.1"));
                 return result;
             }
             if ("dns.google".equalsIgnoreCase(hostname)) {

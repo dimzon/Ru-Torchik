@@ -58,7 +58,7 @@ public final class NetworkBootstrap {
             @Override
             public boolean verify(MirrorProber.Choice choice, int timeoutMs) {
                 return new MirrorProber(ProbeEnvironment.production(
-                        network, context, cancel, progress, listener))
+                        network, context, cancel, progress, listener, false))
                         .verify(choice, timeoutMs);
             }
 

@@ -23,8 +23,8 @@ final class OkHttpProbeTransport implements MirrorProber.Transport {
     @Override
     public ProbeResponse execute(ProbeRequest request, Runnable onStart) throws IOException {
         Request httpRequest = new Request.Builder().url(request.url).get().build();
-        Call call = NetworkClient.newMirrorCall(client, context, httpRequest, request.timeoutMs,
-                request.address, MirrorProber.KVN_TLS.equals(request.stage), onStart);
+        Call call = NetworkClient.newMirrorCall(client, httpRequest, request.timeoutMs,
+                request.address, onStart, request.sniHost);
         try (Response response = call.execute()) {
             ResponseBody body = response.body();
             return new ProbeResponse(response.code(), body == null ? "" : body.string());

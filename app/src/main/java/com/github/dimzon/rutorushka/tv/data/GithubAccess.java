@@ -2,8 +2,6 @@ package com.github.dimzon.rutorushka.tv.data;
 
 import android.content.Context;
 
-import com.github.dimzon.rutorushka.tv.kvn.DohResolver;
-
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -18,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 
 import okhttp3.Call;
 import okhttp3.OkHttpClient;
@@ -26,9 +25,9 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * Self-contained GitHub access layer: hosts, seed addresses, KVN/direct/pinned routes,
- * manual redirects and an internal journal. Isolated on purpose so the strategy list
- * can be changed without touching the update/version logic.
+ * Self-contained GitHub access layer: hosts, seed addresses, direct/pinned routes
+ * with SNI fallback, manual redirects and an internal journal. Isolated on purpose
+ * so the strategy list can be changed without touching the update/version logic.
  */
 public final class GithubAccess implements UpdateAccess {
     private static final int MAX_REDIRECTS = 5;
@@ -37,7 +36,8 @@ public final class GithubAccess implements UpdateAccess {
     private final HostResolver resolver;
     private final SeedSource seeds;
     private final boolean proxy;
-    private final boolean kvn;
+    private final boolean autoMode;
+    private final List<String> sniCandidates;
     private final LogSink log;
     private final Map<String, List<InetAddress>> resolved = new HashMap<>();
 
@@ -46,24 +46,53 @@ public final class GithubAccess implements UpdateAccess {
                 new DohHostResolver(),
                 new GithubIps(),
                 isProxyMode(client.currentConfig().mode),
-                isKvnMode(client.currentConfig().mode),
+                isAutoMode(client.currentConfig().mode),
+                sniCandidates(client.currentConfig()),
                 log);
     }
 
     GithubAccess(GithubHttp http, HostResolver resolver, SeedSource seeds,
-                 boolean proxy, boolean kvn, LogSink log) {
+                 boolean proxy, boolean autoMode, List<String> sniCandidates, LogSink log) {
         this.http = http;
         this.resolver = resolver;
         this.seeds = seeds;
         this.proxy = proxy;
-        this.kvn = kvn;
+        this.autoMode = autoMode;
+        this.sniCandidates = sniCandidates == null
+                ? Collections.<String>emptyList() : sniCandidates;
         this.log = log == null ? LogSink.NONE : log;
     }
 
-    /** Keeps the old test seam: direct routes include KVN unless proxy mode is on. */
+    GithubAccess(GithubHttp http, HostResolver resolver, SeedSource seeds,
+                 boolean proxy, boolean autoMode, LogSink log) {
+        this(http, resolver, seeds, proxy, autoMode, Collections.<String>emptyList(), log);
+    }
+
+    /** Keeps the old test seam: auto route set unless proxy mode is on. */
     GithubAccess(GithubHttp http, HostResolver resolver, SeedSource seeds,
                  boolean proxy, LogSink log) {
         this(http, resolver, seeds, proxy, !proxy, log);
+    }
+
+    private static List<String> sniCandidates(NetworkSettings.Config config) {
+        if (config == null || config.mode != NetworkSettings.NetworkMode.OFF) {
+            return Collections.emptyList();
+        }
+        List<String> result = new ArrayList<>();
+        for (String part : config.autoSni.split("[\\s,]+")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                result.add(trimmed);
+            }
+        }
+        String alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        StringBuilder label = new StringBuilder(14);
+        for (int index = 0; index < 14; index++) {
+            label.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        }
+        result.add(label.append(".by").toString());
+        return result;
     }
 
     private static boolean isProxyMode(NetworkSettings.NetworkMode mode) {
@@ -71,7 +100,7 @@ public final class GithubAccess implements UpdateAccess {
                 || mode == NetworkSettings.NetworkMode.SOCKS;
     }
 
-    private static boolean isKvnMode(NetworkSettings.NetworkMode mode) {
+    private static boolean isAutoMode(NetworkSettings.NetworkMode mode) {
         return mode == NetworkSettings.NetworkMode.OFF;
     }
 
@@ -133,7 +162,7 @@ public final class GithubAccess implements UpdateAccess {
         for (Route route : routes(url)) {
             try {
                 HttpResponse response = http.execute(new HttpRequest(
-                        url, requestHeaders, timeoutMs, route.address, route.kvn));
+                        url, requestHeaders, timeoutMs, route.address, route.sniHost));
                 if (response.isRedirect()) {
                     String next = resolveRedirect(url, response.location());
                     if (next != null) {
@@ -157,15 +186,19 @@ public final class GithubAccess implements UpdateAccess {
 
     private List<Route> routes(String url) {
         if (proxy) {
-            return Collections.singletonList(new Route(null, false, "proxy"));
+            return Collections.singletonList(new Route(null, "proxy"));
         }
         List<Route> routes = new ArrayList<>();
-        routes.add(new Route(null, false, "direct"));
+        routes.add(new Route(null, "direct"));
         String host = hostOf(url);
-        for (InetAddress address : addresses(host)) {
-            routes.add(new Route(address, false, "pin " + address.getHostAddress()));
-            if (kvn) {
-                routes.add(new Route(address, true, "kvn " + address.getHostAddress()));
+        List<InetAddress> found = addresses(host);
+        for (InetAddress address : found) {
+            routes.add(new Route(address, "pin " + address.getHostAddress()));
+        }
+        if (autoMode && !sniCandidates.isEmpty()) {
+            InetAddress pinned = found.isEmpty() ? null : found.get(0);
+            for (String sni : sniCandidates) {
+                routes.add(new Route(pinned, "sni " + sni, sni));
             }
         }
         return routes;
@@ -225,13 +258,17 @@ public final class GithubAccess implements UpdateAccess {
 
     private static final class Route {
         final InetAddress address;
-        final boolean kvn;
         final String label;
+        final String sniHost;
 
-        Route(InetAddress address, boolean kvn, String label) {
+        Route(InetAddress address, String label) {
+            this(address, label, null);
+        }
+
+        Route(InetAddress address, String label, String sniHost) {
             this.address = address;
-            this.kvn = kvn;
             this.label = label;
+            this.sniHost = sniHost;
         }
     }
 
@@ -252,8 +289,8 @@ public final class GithubAccess implements UpdateAccess {
                     builder.header(header.getKey(), header.getValue());
                 }
             }
-            Call call = NetworkClient.newRouteCall(client, context, builder.build(),
-                    request.timeoutMs, request.address, request.kvn);
+            Call call = NetworkClient.newRouteCall(client, builder.build(),
+                    request.timeoutMs, request.address, request.sniHost);
             Response response = call.execute();
             ResponseBody body = response.body();
             return new HttpResponse(response.code(), response.header("Location"),

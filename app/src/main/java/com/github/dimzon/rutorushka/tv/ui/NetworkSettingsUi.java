@@ -59,6 +59,7 @@ final class NetworkSettingsUi {
         binding.settingsDnsValue.setTag(config.dnsProvider.name());
         setText(binding.settingsCustomDnsPrimary, config.customDnsPrimary);
         setText(binding.settingsCustomDnsSecondary, config.customDnsSecondary);
+        setText(binding.settingsAutoSni, config.autoSni);
         binding.settingsProxyTypeValue.setChoice(R.string.proxy_type,
                 modeLabel(context, config.mode));
         binding.settingsProxyTypeValue.setTag(config.mode.name());
@@ -68,6 +69,7 @@ final class NetworkSettingsUi {
         setText(binding.settingsProxyPassword, config.proxyPassword);
         binding.settingsTlsTrustAll.setChecked(config.trustAllTls);
         renderCustomDns(binding, config.dnsProvider);
+        renderAutoSni(binding);
         renderProxyFields(binding);
         renderMirrorField(binding);
 
@@ -156,6 +158,7 @@ final class NetworkSettingsUi {
             binding.settingsDnsValue.setChoice(R.string.dns_title, labels.get(which));
             binding.settingsDnsValue.setTag(values[which].name());
             renderCustomDns(binding, values[which]);
+            renderAutoSni(binding);
         });
     }
 
@@ -172,6 +175,7 @@ final class NetworkSettingsUi {
         showChoice(fragment, R.string.proxy_type, labels, selected, which -> {
             binding.settingsProxyTypeValue.setChoice(R.string.proxy_type, labels.get(which));
             binding.settingsProxyTypeValue.setTag(values[which].name());
+            renderAutoSni(binding);
             renderProxyFields(binding);
             renderMirrorField(binding);
         });
@@ -196,6 +200,7 @@ final class NetworkSettingsUi {
                         binding.settingsDnsValue.getTag().toString()))
                 .customDnsPrimary(text(binding.settingsCustomDnsPrimary))
                 .customDnsSecondary(text(binding.settingsCustomDnsSecondary))
+                .autoSni(text(binding.settingsAutoSni))
                 .mode(NetworkSettings.NetworkMode.valueOf(
                         binding.settingsProxyTypeValue.getTag().toString()))
                 .proxyHost(text(binding.settingsProxyHost))
@@ -519,12 +524,36 @@ final class NetworkSettingsUi {
     private static void renderCustomDns(DialogSettingsBinding binding,
                                         NetworkSettings.DnsProvider provider) {
         boolean custom = provider == NetworkSettings.DnsProvider.CUSTOM;
+        boolean auto = isAutoMode(binding);
         binding.settingsCustomDnsContainer.setVisibility(
                 custom ? View.VISIBLE : View.GONE);
         binding.settingsDnsValue.setNextFocusDownId(custom
-                ? R.id.settings_custom_dns_primary : R.id.settings_proxy_type_value);
+                ? R.id.settings_custom_dns_primary
+                : (auto ? R.id.settings_auto_sni : R.id.settings_proxy_type_value));
         binding.settingsProxyTypeValue.setNextFocusUpId(custom
+                ? R.id.settings_custom_dns_secondary
+                : (auto ? R.id.settings_auto_sni : R.id.settings_dns_value));
+    }
+
+    private static void renderAutoSni(DialogSettingsBinding binding) {
+        boolean auto = isAutoMode(binding);
+        boolean custom = NetworkSettings.DnsProvider.CUSTOM.name().equals(
+                binding.settingsDnsValue.getTag().toString());
+        binding.settingsAutoSniContainer.setVisibility(auto ? View.VISIBLE : View.GONE);
+        binding.settingsAutoSni.setNextFocusUpId(custom
                 ? R.id.settings_custom_dns_secondary : R.id.settings_dns_value);
+        binding.settingsAutoSni.setNextFocusDownId(R.id.settings_proxy_type_value);
+        binding.settingsCustomDnsSecondary.setNextFocusDownId(auto
+                ? R.id.settings_auto_sni : R.id.settings_proxy_type_value);
+        if (!custom) {
+            binding.settingsDnsValue.setNextFocusDownId(auto
+                    ? R.id.settings_auto_sni : R.id.settings_proxy_type_value);
+        }
+    }
+
+    private static boolean isAutoMode(DialogSettingsBinding binding) {
+        return NetworkSettings.NetworkMode.OFF.name().equals(
+                binding.settingsProxyTypeValue.getTag().toString());
     }
 
     private static void renderProxyFields(DialogSettingsBinding binding) {
@@ -532,9 +561,15 @@ final class NetworkSettingsUi {
                 binding.settingsProxyTypeValue.getTag().toString());
         boolean enabled = mode == NetworkSettings.NetworkMode.HTTP
                 || mode == NetworkSettings.NetworkMode.SOCKS;
+        boolean auto = mode == NetworkSettings.NetworkMode.OFF;
+        boolean custom = NetworkSettings.DnsProvider.CUSTOM.name().equals(
+                binding.settingsDnsValue.getTag().toString());
         binding.settingsProxyFields.setVisibility(enabled ? View.VISIBLE : View.GONE);
         binding.settingsProxyTypeValue.setNextFocusDownId(enabled
                 ? R.id.settings_proxy_host : R.id.settings_tls_trust_all);
+        binding.settingsProxyTypeValue.setNextFocusUpId(custom
+                ? R.id.settings_custom_dns_secondary
+                : (auto ? R.id.settings_auto_sni : R.id.settings_dns_value));
         binding.settingsTlsTrustAll.setNextFocusUpId(enabled
                 ? R.id.settings_proxy_password : R.id.settings_proxy_type_value);
     }
@@ -581,6 +616,8 @@ final class NetworkSettingsUi {
                 return context.getString(R.string.proxy_socks);
             case DIRECT:
                 return context.getString(R.string.proxy_direct);
+            case ANTIZAPRET:
+                return context.getString(R.string.proxy_antizapret);
             case HTTP:
             default:
                 return context.getString(R.string.proxy_http);

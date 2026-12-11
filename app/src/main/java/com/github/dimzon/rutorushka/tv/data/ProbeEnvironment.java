@@ -2,8 +2,6 @@ package com.github.dimzon.rutorushka.tv.data;
 
 import android.content.Context;
 
-import com.github.dimzon.rutorushka.tv.kvn.DohResolver;
-
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.InetAddress;
@@ -16,6 +14,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -38,6 +37,13 @@ final class ProbeEnvironment {
     static MirrorProber.Env production(NetworkClient.MirrorNetwork network, Context context,
                                        CancelToken cancel, ProbeProgress progress,
                                        NetworkClient.DiagnosticListener listener) {
+        return production(network, context, cancel, progress, listener, true);
+    }
+
+    static MirrorProber.Env production(NetworkClient.MirrorNetwork network, Context context,
+                                       CancelToken cancel, ProbeProgress progress,
+                                       NetworkClient.DiagnosticListener listener,
+                                       boolean includeRandomSni) {
         ProbeConfig config = ProbeConfig.get();
         List<DnsSource> sources = dnsSources(network, config);
         return new MirrorProber.Env(
@@ -50,7 +56,44 @@ final class ProbeEnvironment {
                 System::nanoTime,
                 cancel,
                 progress,
-                listener);
+                listener,
+                sniCandidates(network, config, includeRandomSni));
+    }
+
+    private static List<String> sniCandidates(NetworkClient.MirrorNetwork network,
+                                              ProbeConfig config, boolean includeRandom) {
+        List<String> candidates = new ArrayList<>(config.sni());
+        if (includeRandom) {
+            candidates.add(randomSni());
+        }
+        if (network.config != null) {
+            candidates.addAll(splitAutoSni(network.config.autoSni));
+        }
+        return candidates;
+    }
+
+    private static List<String> splitAutoSni(String value) {
+        List<String> result = new ArrayList<>();
+        if (value == null) {
+            return result;
+        }
+        for (String part : value.split("[\\s,]+")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                result.add(trimmed);
+            }
+        }
+        return result;
+    }
+
+    private static String randomSni() {
+        String alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        StringBuilder label = new StringBuilder(14);
+        for (int index = 0; index < 14; index++) {
+            label.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        }
+        return label.append(".by").toString();
     }
 
     private static List<DnsSource> dnsSources(NetworkClient.MirrorNetwork network,

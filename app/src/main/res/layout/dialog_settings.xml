@@ -119,6 +119,35 @@
                 android:textColor="?attr/uiTextHint"
                 android:textSize="13sp" />
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/settings_home_recommendations_title"
+                    android:textColor="?attr/uiTextSecondary"
+                    android:textSize="16sp" />
+
+                <Switch
+                    android:id="@+id/settings_home_recommendations"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:focusable="true" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_home_recommendations_summary"
+                android:textColor="?attr/uiTextHint"
+                android:textSize="13sp" />
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -214,6 +243,30 @@
                     android:hint="@string/custom_dns_secondary"
                     android:inputType="text"
                     android:imeOptions="actionDone"
+                    android:maxLines="2"
+                    android:textColor="?attr/uiTextPrimary"
+                    android:textColorHint="?attr/uiTextHint"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/settings_auto_sni_container"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <com.github.dimzon.rutorushka.tv.ui.TvEditText
+                    android:id="@+id/settings_auto_sni"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:hint="@string/auto_sni_hint"
+                    android:inputType="text"
+                    android:imeOptions="actionDone"
+                    android:maxLength="512"
                     android:maxLines="2"
                     android:textColor="?attr/uiTextPrimary"
                     android:textColorHint="?attr/uiTextHint"

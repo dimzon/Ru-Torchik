@@ -5,12 +5,10 @@ import android.content.SharedPreferences;
 
 import androidx.annotation.Nullable;
 
+import com.github.dimzon.rutorushka.tv.utils.Constants;
+
 import java.net.InetAddress;
 import java.net.UnknownHostException;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -72,12 +70,11 @@ public final class LastRoute implements RouteStore {
         if (stage == null || host == null || address == null) {
             return null;
         }
-        if (!MirrorProber.DIRECT_TLS.equals(stage) && !MirrorProber.KVN_TLS.equals(stage)
-                && !MirrorProber.PLAIN_HTTP.equals(stage)) {
+        if (!MirrorProber.DIRECT_TLS.equals(stage) && !MirrorProber.PLAIN_HTTP.equals(stage)) {
             return null;
         }
-        String normalizedHost = host.trim().toLowerCase(Locale.US);
-        if (normalizedHost.isEmpty() || !currentHosts().contains(normalizedHost)) {
+        String storedHost = host.trim();
+        if (storedHost.isEmpty()) {
             return null;
         }
         if (!isIpLiteral(address.trim())) {
@@ -85,8 +82,11 @@ public final class LastRoute implements RouteStore {
         }
         try {
             InetAddress parsed = InetAddress.getByName(address.trim());
-            String scheme = MirrorProber.PLAIN_HTTP.equals(stage) ? "http://" : "https://";
-            return new MirrorProber.Choice(scheme + normalizedHost, parsed, stage, normalizedHost);
+            boolean plain = MirrorProber.PLAIN_HTTP.equals(stage);
+            String urlHost = plain ? storedHost : Constants.RUTOR_HOST;
+            String scheme = plain ? "http://" : "https://";
+            return new MirrorProber.Choice(scheme + urlHost, parsed, stage, urlHost,
+                    plain ? null : storedHost);
         } catch (UnknownHostException exception) {
             return null;
         }
@@ -97,9 +97,14 @@ public final class LastRoute implements RouteStore {
         if (choice == null || choice.address == null) {
             return;
         }
+        String storedHost = MirrorProber.PLAIN_HTTP.equals(choice.stage)
+                ? choice.host : choice.sniHost;
+        if (storedHost == null || storedHost.trim().isEmpty()) {
+            return;
+        }
         preferences.edit()
                 .putString(KEY_STAGE, choice.stage)
-                .putString(KEY_HOST, choice.host)
+                .putString(KEY_HOST, storedHost)
                 .putString(KEY_IP, choice.address.getHostAddress())
                 .remove(KEY_MIRROR)
                 .apply();
@@ -126,18 +131,6 @@ public final class LastRoute implements RouteStore {
                 .remove(KEY_IP)
                 .remove(KEY_MIRROR)
                 .apply();
-    }
-
-    private Set<String> currentHosts() {
-        ProbeConfig config = ProbeConfig.get();
-        Set<String> hosts = new HashSet<>();
-        for (String host : config.sni()) {
-            hosts.add(host.toLowerCase(Locale.US));
-        }
-        for (String host : config.httpHosts()) {
-            hosts.add(host.toLowerCase(Locale.US));
-        }
-        return hosts;
     }
 
     static boolean isIpLiteral(String value) {

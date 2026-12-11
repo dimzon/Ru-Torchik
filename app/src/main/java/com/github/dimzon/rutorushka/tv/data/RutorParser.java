@@ -894,8 +894,8 @@ public class RutorParser {
             if (route == null) {
                 return NetworkClient.newCall(client, request, timeoutMs, null, null);
             }
-            return NetworkClient.newMirrorCall(client, context, request, timeoutMs, route.address,
-                    MirrorProber.KVN_TLS.equals(route.stage));
+            return NetworkClient.newMirrorCall(client, request, timeoutMs, route.address,
+                    null, route.sniHost);
         }
 
         @Override

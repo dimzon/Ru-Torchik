@@ -2,7 +2,7 @@ package com.github.dimzon.rutorushka.tv.data;
 
 import android.content.Context;
 
-import com.github.dimzon.rutorushka.tv.kvn.TargetIps;
+import com.github.dimzon.rutorushka.tv.R;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -28,7 +28,7 @@ import okhttp3.Dns;
 /**
  * Mixes a static list of known mirror addresses into every DNS answer.
  *
- * The list is independent of the selected DNS provider and of the KVN mode.
+ * The list is independent of the selected DNS provider and of the network mode.
  * Known addresses are placed before resolver answers (but after runtime pins),
  * so a poisoned or incomplete reply cannot hide a working mirror address.
  */
@@ -39,22 +39,12 @@ public final class KnownIps {
     private KnownIps() {
     }
 
-    public static Dns wrap(Dns delegate, Context context) {
-        return wrap(delegate, context, null, null);
-    }
-
-    public static Dns wrap(final Dns delegate, final Context context,
-                           final TargetIps targets, final Set<String> kvnHosts) {
+    public static Dns wrap(final Dns delegate, final Context context) {
         return hostname -> {
             List<InetAddress> knownAddresses = load().get(normalize(hostname));
             List<InetAddress> result = new ArrayList<InetAddress>();
             if (knownAddresses != null) {
                 result.addAll(knownAddresses);
-                if (targets != null && kvnHosts != null && contains(kvnHosts, hostname)) {
-                    for (InetAddress address : knownAddresses) {
-                        targets.add(address);
-                    }
-                }
             }
             try {
                 for (InetAddress address : delegate.lookup(hostname)) {

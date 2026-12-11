@@ -1,7 +1,6 @@
 package com.github.dimzon.rutorushka.tv.data;
 
 import static com.github.dimzon.rutorushka.tv.data.MirrorProber.DIRECT_TLS;
-import static com.github.dimzon.rutorushka.tv.data.MirrorProber.KVN_TLS;
 import static com.github.dimzon.rutorushka.tv.data.MirrorProber.PLAIN_HTTP;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -35,7 +34,7 @@ public class MirrorProberTest {
     private static final ProbeConfig CONFIG = ProbeConfig.builder()
             .sni(Arrays.asList("a.test", "b.test", "c.test", "d.test"))
             .httpHosts(Arrays.asList("a.test", "b.test"))
-            .order(Arrays.asList(DIRECT_TLS, KVN_TLS, PLAIN_HTTP))
+            .order(Arrays.asList(DIRECT_TLS, PLAIN_HTTP))
             .useJsonIps(true)
             .useDnsIps(false)
             .useDohIps(false)
@@ -79,7 +78,8 @@ public class MirrorProberTest {
                     if (fromSeed) {
                         await(dnsStarted);
                     }
-                    String key = request.stage + "|" + request.url + "|" + request.address;
+                    String key = request.stage + "|" + request.url + "|"
+                            + request.address + "|" + request.sniHost;
                     attempts.computeIfAbsent(key, ignored -> new AtomicInteger())
                             .incrementAndGet();
                     return new ProbeResponse(200, "stub");
@@ -93,46 +93,6 @@ public class MirrorProberTest {
             assertEquals(1, count.get());
         }
         assertTrue(journal.contains("pool doh -> 198.18.20.7,192.0.2.1"));
-    }
-
-    @Test(timeout = 10000)
-    public void onlyAnEligibleDirectTlsFailureFeedsTheSamePairToKvn() throws Exception {
-        InetAddress address = InetAddress.getByName("192.0.2.3");
-        List<String> kvnHosts = Collections.synchronizedList(new ArrayList<>());
-        List<String> journal = new ArrayList<>();
-
-        MirrorProber.Choice winner = probe(null,
-                Collections.<DnsSource>emptyList(), Collections.singletonList(address),
-                true, journal, ProbeProgress.NONE, CancelToken.NONE, (request, onStart) -> {
-                    onStart.run();
-                    if (KVN_TLS.equals(request.stage)) {
-                        kvnHosts.add(hostOf(request.url));
-                        return new ProbeResponse(200, CATALOG);
-                    }
-                    if (!DIRECT_TLS.equals(request.stage)) {
-                        throw new SocketException("Connection reset");
-                    }
-                    String host = hostOf(request.url);
-                    if ("a.test".equals(host)) {
-                        throw new InterruptedIOException("timeout");
-                    }
-                    if ("b.test".equals(host)) {
-                        SSLHandshakeException error =
-                                new SSLHandshakeException("Certificate rejected");
-                        error.initCause(new CertificateException());
-                        throw error;
-                    }
-                    if ("c.test".equals(host)) {
-                        throw new IOException("plain failure");
-                    }
-                    return new ProbeResponse(503, "unavailable");
-                });
-
-        assertNotNull(winner);
-        assertEquals(KVN_TLS, winner.stage);
-        assertEquals("a.test", winner.host);
-        assertEquals(address, winner.address);
-        assertEquals(Collections.singletonList("a.test"), kvnHosts);
     }
 
     @Test(timeout = 10000)

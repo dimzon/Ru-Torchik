@@ -31,6 +31,8 @@
     <string name="behavior_title">Davranış</string>
     <string name="settings_remember_section_title">Son bölməni yadda saxla</string>
     <string name="settings_remember_section_summary">Başlatıldıqda dayandığınız bölməni açın</string>
+    <string name="settings_home_recommendations_title">Ana ekranda tövsiyələr</string>
+    <string name="settings_home_recommendations_summary">Son açılanları, seçilmişləri və baxış tarixçəsini TV ana ekranında kanallar kimi göstərin</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">İnterfeys şrifti</string>
     <string name="font_system">Sistem</string>
@@ -49,10 +51,12 @@
     <string name="dns_custom">Öz DNS</string>
     <string name="custom_dns_primary">Əsas DNS (IP)</string>
     <string name="custom_dns_secondary">Ehtiyat DNS (IP)</string>
+    <string name="auto_sni_hint">Əlavə SNI (vergül və ya boşluqla)</string>
     <string name="proxy_title">Proksi</string>
     <string name="proxy_off">Avtomatik yan keçmə</string>
     <string name="proxy_type">Rejim</string>
     <string name="proxy_http">Proksi HTTP(S)</string>
+    <string name="proxy_antizapret">Antizapret proksisi</string>
     <string name="proxy_socks">Proksi SOCKS</string>
     <string name="proxy_direct">Birbaşa</string>
     <string name="proxy_host">Host və ya IP</string>

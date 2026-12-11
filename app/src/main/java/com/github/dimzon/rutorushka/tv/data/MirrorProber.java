@@ -2,13 +2,10 @@ package com.github.dimzon.rutorushka.tv.data;
 
 import android.util.Log;
 
-import java.io.EOFException;
+import com.github.dimzon.rutorushka.tv.utils.Constants;
+
 import java.io.IOException;
-import java.io.InterruptedIOException;
 import java.net.InetAddress;
-import java.net.SocketException;
-import java.security.cert.CertPathValidatorException;
-import java.security.cert.CertificateException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -16,7 +13,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -26,9 +22,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-
-import javax.net.ssl.SSLException;
-import javax.net.ssl.SSLPeerUnverifiedException;
 
 /**
  * Streams addresses from discovery into the mirror probes for one network configuration.
@@ -43,7 +36,6 @@ public final class MirrorProber {
     private static final int RESOLVER_THREADS = 4;
 
     public static final String DIRECT_TLS = "direct_tls";
-    public static final String KVN_TLS = "kvn_tls";
     public static final String PLAIN_HTTP = "plain_http";
 
     /** Executes one probe request; the callback is invoked when the call actually starts. */
@@ -67,11 +59,20 @@ public final class MirrorProber {
         public final CancelToken cancel;
         public final ProbeProgress progress;
         public final NetworkClient.DiagnosticListener listener;
+        public final List<String> sniCandidates;
 
         public Env(ProbeConfig config, Transport transport, CatalogValidator validator,
                    List<DnsSource> dnsSources, SeedSource seed, ProbeClock clock,
                    CancelToken cancel, ProbeProgress progress,
                    NetworkClient.DiagnosticListener listener) {
+            this(config, transport, validator, dnsSources, seed, clock, cancel, progress,
+                    listener, config == null ? Collections.<String>emptyList() : config.sni());
+        }
+
+        public Env(ProbeConfig config, Transport transport, CatalogValidator validator,
+                   List<DnsSource> dnsSources, SeedSource seed, ProbeClock clock,
+                   CancelToken cancel, ProbeProgress progress,
+                   NetworkClient.DiagnosticListener listener, List<String> sniCandidates) {
             this.config = config;
             this.transport = transport;
             this.validator = validator;
@@ -83,6 +84,9 @@ public final class MirrorProber {
             this.cancel = cancel == null ? CancelToken.NONE : cancel;
             this.progress = progress == null ? ProbeProgress.NONE : progress;
             this.listener = listener;
+            this.sniCandidates = sniCandidates == null || sniCandidates.isEmpty()
+                    ? Collections.<String>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(sniCandidates));
         }
     }
 
@@ -92,12 +96,19 @@ public final class MirrorProber {
         public final InetAddress address;
         public final String stage;
         public final String host;
+        public final String sniHost;
 
         Choice(String baseUrl, InetAddress address, String stage, String host) {
+            this(baseUrl, address, stage, host, null);
+        }
+
+        Choice(String baseUrl, InetAddress address, String stage, String host,
+               String sniHost) {
             this.baseUrl = baseUrl;
             this.address = address;
             this.stage = stage;
             this.host = host;
+            this.sniHost = sniHost;
         }
 
         @Override
@@ -107,17 +118,19 @@ public final class MirrorProber {
             }
             Choice choice = (Choice) other;
             return baseUrl.equals(choice.baseUrl) && stage.equals(choice.stage)
-                    && host.equals(choice.host) && Objects.equals(address, choice.address);
+                    && host.equals(choice.host) && Objects.equals(address, choice.address)
+                    && Objects.equals(sniHost, choice.sniHost);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(baseUrl, stage, host, address);
+            return Objects.hash(baseUrl, stage, host, address, sniHost);
         }
 
         @Override
         public String toString() {
-            return stage + " " + baseUrl + " [" + address.getHostAddress() + "]";
+            return stage + " " + baseUrl + " [" + address.getHostAddress() + "]"
+                    + (sniHost == null ? "" : " sni=" + sniHost);
         }
     }
 
@@ -151,7 +164,7 @@ public final class MirrorProber {
             return false;
         }
         ProbeRequest request = new ProbeRequest(choice.baseUrl + PROBE_PATH,
-                choice.address, choice.stage, timeoutMs);
+                choice.address, choice.stage, timeoutMs, choice.sniHost);
         try {
             ProbeResponse response = env.transport.execute(request, () -> {
             });
@@ -177,10 +190,7 @@ public final class MirrorProber {
         private final Set<InetAddress> addresses = new LinkedHashSet<>();
         private final List<Stage> stages = new ArrayList<>();
         private final CountDownLatch firstProbe = new CountDownLatch(1);
-        private final Stage direct;
-        private final Stage kvn;
-        private final long deadlineNanos;
-        private boolean closed;
+        private final long deadlineNanos;        private boolean closed;
         private int discovering;
         private int running;
         private int nextStage;
@@ -195,16 +205,12 @@ public final class MirrorProber {
                     Math.min(RESOLVER_THREADS, env.dnsSources.size())), "rutor-mirror-dns");
             this.discovering = env.dnsSources.size();
             Stage directStage = null;
-            Stage kvnStage = null;
             for (String name : env.config.order()) {
                 switch (name) {
                     case DIRECT_TLS:
-                        directStage = new Stage(name, env.config.sni());
+                        directStage = new Stage(name, Constants.RUTOR_HOST,
+                                env.sniCandidates);
                         stages.add(directStage);
-                        break;
-                    case KVN_TLS:
-                        kvnStage = new Stage(name, env.config.sni());
-                        stages.add(kvnStage);
                         break;
                     case PLAIN_HTTP:
                         stages.add(new Stage(name, env.config.httpHosts()));
@@ -213,8 +219,6 @@ public final class MirrorProber {
                         break;
                 }
             }
-            this.direct = directStage;
-            this.kvn = kvnStage;
             this.deadlineNanos = deadlineMs <= 0 ? 0
                     : env.clock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
         }
@@ -276,7 +280,7 @@ public final class MirrorProber {
                     if (stage.winner != null) {
                         return stage.winner;
                     }
-                    if (!inputClosed(stage) || stage.completed < stage.total) {
+                    if (!inputClosed() || stage.completed < stage.total) {
                         exhausted = false;
                         break;
                     }
@@ -305,10 +309,7 @@ public final class MirrorProber {
             return null;
         }
 
-        private boolean inputClosed(Stage stage) {
-            if (stage == kvn) {
-                return direct == null || discovering == 0 && direct.completed == direct.total;
-            }
+        private boolean inputClosed() {
             return discovering == 0;
         }
 
@@ -325,9 +326,6 @@ public final class MirrorProber {
             for (InetAddress address : found) {
                 boolean first = addresses.add(address);
                 for (Stage stage : stages) {
-                    if (stage == kvn) {
-                        continue;
-                    }
                     for (ProbeQueue queue : stage.queues.values()) {
                         enqueue(stage, queue, address, first);
                     }
@@ -404,20 +402,20 @@ public final class MirrorProber {
                 int timeoutMs = (int) Math.min(env.config.probeTimeoutMs(),
                         Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
                 ProbeRequest request = new ProbeRequest(choice.baseUrl + PROBE_PATH,
-                        choice.address, choice.stage, timeoutMs);
+                        choice.address, choice.stage, timeoutMs, choice.sniHost);
                 ProbeResponse response = env.transport.execute(request, firstProbe::countDown);
                 if (response == null) {
-                    outcome = new Outcome("empty response", "", false);
+                    outcome = new Outcome("empty response", "");
                 } else if (!response.isSuccessful()
                         || !env.validator.isCatalog(response.body, request.url)) {
-                    outcome = new Outcome("HTTP " + response.code + " without catalog", "", false);
+                    outcome = new Outcome("HTTP " + response.code + " without catalog", "");
                 } else {
                     outcome = Outcome.SUCCESS;
                 }
             } catch (IOException exception) {
-                outcome = Outcome.failure(exception, retryTls(exception));
+                outcome = Outcome.failure(exception);
             } catch (RuntimeException exception) {
-                outcome = Outcome.failure(exception, false);
+                outcome = Outcome.failure(exception);
             } finally {
                 firstProbe.countDown();
             }
@@ -438,9 +436,6 @@ public final class MirrorProber {
                 Integer count = stage.failures.get(outcome.reason);
                 stage.failures.put(outcome.reason, count == null ? 1 : count + 1);
                 log("FAIL " + choice + " " + outcome.reason + outcome.detail);
-                if (stage == direct && kvn != null && outcome.retryTls) {
-                    enqueue(kvn, kvn.queues.get(choice.host), choice.address, true);
-                }
             }
             env.progress.onProgress(completedProbes);
         }
@@ -471,7 +466,7 @@ public final class MirrorProber {
                     state = "OK " + stage.winner.baseUrl + " ["
                             + stage.winner.address.getHostAddress() + "]";
                 } else {
-                    state = inputClosed(stage) && abandoned == 0 ? "FAIL" : "INCOMPLETE";
+                    state = inputClosed() && abandoned == 0 ? "FAIL" : "INCOMPLETE";
                 }
                 log("  " + stage.name + ": " + state + " (" + stage.completed + "/"
                         + stage.total + " completed, " + abandoned + " abandoned); failures: "
@@ -497,10 +492,16 @@ public final class MirrorProber {
         Choice winner;
 
         Stage(String name, List<String> hosts) {
+            this(name, null, hosts);
+        }
+
+        Stage(String name, String urlHost, List<String> sniHosts) {
             this.name = name;
-            for (String host : hosts) {
-                ProbeQueue queue = new ProbeQueue(name, host);
-                queues.put(host, queue);
+            for (String value : sniHosts) {
+                ProbeQueue queue = urlHost == null
+                        ? new ProbeQueue(name, value)
+                        : new ProbeQueue(name, urlHost, value);
+                queues.put(queue.key, queue);
                 order.add(queue);
             }
         }
@@ -521,18 +522,26 @@ public final class MirrorProber {
     private static final class ProbeQueue {
         final String stage;
         final String host;
+        final String sniHost;
         final String baseUrl;
+        final String key;
         final ArrayDeque<Choice> pending = new ArrayDeque<>();
         final Set<InetAddress> taken = new HashSet<>();
 
         ProbeQueue(String stage, String host) {
+            this(stage, host, null);
+        }
+
+        ProbeQueue(String stage, String host, String sniHost) {
             this.stage = stage;
             this.host = host;
+            this.sniHost = sniHost;
             this.baseUrl = (PLAIN_HTTP.equals(stage) ? "http://" : "https://") + host;
+            this.key = sniHost == null ? host : sniHost;
         }
 
         Choice choice(InetAddress address) {
-            return new Choice(baseUrl, address, stage, host);
+            return new Choice(baseUrl, address, stage, host, sniHost);
         }
 
         Choice take() {
@@ -546,37 +555,19 @@ public final class MirrorProber {
         }
     }
 
-    static boolean retryTls(IOException error) {
-        boolean transportFailure = false;
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SSLPeerUnverifiedException || cause instanceof CertificateException
-                    || cause instanceof CertPathValidatorException) {
-                return false;
-            }
-            if (cause instanceof SocketException || cause instanceof InterruptedIOException
-                    || cause instanceof EOFException || cause instanceof SSLException) {
-                transportFailure = true;
-            }
-        }
-        return transportFailure;
-    }
-
     private static final class Outcome {
-        static final Outcome SUCCESS = new Outcome(null, "", false);
+        static final Outcome SUCCESS = new Outcome(null, "");
         final String reason;
         final String detail;
-        final boolean retryTls;
 
-        Outcome(String reason, String detail, boolean retryTls) {
+        Outcome(String reason, String detail) {
             this.reason = reason;
             this.detail = detail;
-            this.retryTls = retryTls;
         }
 
-        static Outcome failure(Exception error, boolean retryTls) {
+        static Outcome failure(Exception error) {
             String reason = error.getClass().getSimpleName();
-            return new Outcome(reason, error.getMessage() == null ? "" : ": " + error.getMessage(),
-                    retryTls);
+            return new Outcome(reason, error.getMessage() == null ? "" : ": " + error.getMessage());
         }
     }
 

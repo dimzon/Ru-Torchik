@@ -60,6 +60,7 @@ import com.github.dimzon.rutorushka.tv.data.NetworkSettings;
 import com.github.dimzon.rutorushka.tv.data.StartupNetworkCheck;
 import com.github.dimzon.rutorushka.tv.tv.HomeChannelsManager;
 import com.github.dimzon.rutorushka.tv.data.RecentlyOpenedStore;
+import com.github.dimzon.rutorushka.tv.data.HomeChannelsSettings;
 import com.github.dimzon.rutorushka.tv.data.PlaybackSettings;
 import com.github.dimzon.rutorushka.tv.data.RutorParser;
 import com.github.dimzon.rutorushka.tv.data.SearchHistoryStore;
@@ -2140,6 +2141,11 @@ public final class MainFragment extends Fragment {
         dialogBinding.settingsRememberSection.setOnCheckedChangeListener(
                 (button, checked) -> sectionState.setRememberLastSection(checked));
 
+        dialogBinding.settingsHomeRecommendations.setOnCheckedChangeListener((button, checked) -> {
+            HomeChannelsSettings.setEnabled(requireContext(), checked);
+            homeChannelsManager.syncAsync();
+        });
+
         dialogBinding.settingsPreferTorrserve.setOnCheckedChangeListener((button, checked) ->
                 PlaybackSettings.setPreferTorrServe(requireContext(), checked));
 
@@ -2233,6 +2239,14 @@ public final class MainFragment extends Fragment {
         dialogBinding.settingsRememberSection.setChecked(sectionState.remembersLastSection());
         dialogBinding.settingsRememberSection.setOnCheckedChangeListener(
                 (button, checked) -> sectionState.setRememberLastSection(checked));
+
+        dialogBinding.settingsHomeRecommendations.setOnCheckedChangeListener(null);
+        dialogBinding.settingsHomeRecommendations.setChecked(
+                HomeChannelsSettings.isEnabled(requireContext()));
+        dialogBinding.settingsHomeRecommendations.setOnCheckedChangeListener((button, checked) -> {
+            HomeChannelsSettings.setEnabled(requireContext(), checked);
+            homeChannelsManager.syncAsync();
+        });
 
         dialogBinding.settingsPreferTorrserve.setOnCheckedChangeListener(null);
         dialogBinding.settingsPreferTorrserve.setChecked(
@@ -2671,10 +2685,14 @@ public final class MainFragment extends Fragment {
         blockHorizontalKeys(b.settingsColorSchemeValue);
 
         b.settingsRememberSection.setNextFocusUpId(R.id.settings_color_scheme_value);
-        b.settingsRememberSection.setNextFocusDownId(R.id.settings_prefer_torrserve);
+        b.settingsRememberSection.setNextFocusDownId(R.id.settings_home_recommendations);
         blockHorizontalKeys(b.settingsRememberSection);
 
-        b.settingsPreferTorrserve.setNextFocusUpId(R.id.settings_remember_section);
+        b.settingsHomeRecommendations.setNextFocusUpId(R.id.settings_remember_section);
+        b.settingsHomeRecommendations.setNextFocusDownId(R.id.settings_prefer_torrserve);
+        blockHorizontalKeys(b.settingsHomeRecommendations);
+
+        b.settingsPreferTorrserve.setNextFocusUpId(R.id.settings_home_recommendations);
         b.settingsPreferTorrserve.setNextFocusDownId(R.id.settings_mirror_value);
         blockHorizontalKeys(b.settingsPreferTorrserve);
 
@@ -2689,9 +2707,12 @@ public final class MainFragment extends Fragment {
         b.settingsCustomDnsPrimary.setNextFocusUpId(R.id.settings_dns_value);
         b.settingsCustomDnsPrimary.setNextFocusDownId(R.id.settings_custom_dns_secondary);
         b.settingsCustomDnsSecondary.setNextFocusUpId(R.id.settings_custom_dns_primary);
-        b.settingsCustomDnsSecondary.setNextFocusDownId(R.id.settings_proxy_type_value);
+        b.settingsCustomDnsSecondary.setNextFocusDownId(R.id.settings_auto_sni);
 
-        b.settingsProxyTypeValue.setNextFocusUpId(R.id.settings_custom_dns_secondary);
+        b.settingsAutoSni.setNextFocusUpId(R.id.settings_custom_dns_secondary);
+        b.settingsAutoSni.setNextFocusDownId(R.id.settings_proxy_type_value);
+
+        b.settingsProxyTypeValue.setNextFocusUpId(R.id.settings_auto_sni);
         b.settingsProxyTypeValue.setNextFocusDownId(R.id.settings_proxy_host);
         blockHorizontalKeys(b.settingsProxyTypeValue);
 

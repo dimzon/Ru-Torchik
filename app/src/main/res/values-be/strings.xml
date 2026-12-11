@@ -31,6 +31,8 @@
     <string name="behavior_title">Паводзіны</string>
     <string name="settings_remember_section_title">Запамінаць апошні раздзел</string>
     <string name="settings_remember_section_summary">Пры запуску адкрываць раздзел, на якім вы спыніліся</string>
+    <string name="settings_home_recommendations_title">Рэкамендацыі на галоўным экране</string>
+    <string name="settings_home_recommendations_summary">Паказваць нядаўна адкрытыя, выбранае і гісторыю прагляду як каналы на галоўным экране ТБ</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">Шрыфт інтэрфейсу</string>
     <string name="font_system">Сістэмны</string>
@@ -49,10 +51,12 @@
     <string name="dns_custom">Свой DNS</string>
     <string name="custom_dns_primary">Асноўны DNS (IP)</string>
     <string name="custom_dns_secondary">Запасны DNS (IP)</string>
+    <string name="auto_sni_hint">Дадатковыя SNI (праз коску або прабел)</string>
     <string name="proxy_title">Проксі</string>
     <string name="proxy_off">Аўтаматычны абыход</string>
     <string name="proxy_type">Рэжым</string>
     <string name="proxy_http">Проксі HTTP(S)</string>
+    <string name="proxy_antizapret">Проксі АнтиЗапрет</string>
     <string name="proxy_socks">Проксі SOCKS</string>
     <string name="proxy_direct">Напрамую</string>
     <string name="proxy_host">Хост або IP</string>

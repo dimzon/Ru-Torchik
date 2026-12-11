@@ -30,10 +30,12 @@ public final class ProbeConfig {
      */
     private static final List<String> DEFAULT_SNI =
             list("6tor.org", "rutor.lib", "rutor.is", "rutor.info");
+    private static final List<String> DEFAULT_EXTRA_SNI =
+            list("ads.x5.ru", "4pda.to");
     private static final List<String> DEFAULT_HTTP_HOSTS =
             list("6tor.org", "rutor.lib");
     private static final List<String> DEFAULT_ORDER =
-            list("direct_tls", "kvn_tls", "plain_http");
+            list("direct_tls", "plain_http");
     private static final List<String> DEFAULT_MARKERS =
             list("rutor", "<title>");
     private static final List<String> DEFAULT_CERT_HOSTS =
@@ -44,6 +46,7 @@ public final class ProbeConfig {
     private static volatile ProbeConfig instance;
 
     private final List<String> sni;
+    private final List<String> extraSni;
     private final List<String> httpHosts;
     private final boolean useJsonIps;
     private final boolean useDnsIps;
@@ -61,6 +64,7 @@ public final class ProbeConfig {
 
     private ProbeConfig(Builder builder) {
         sni = immutable(builder.sni);
+        extraSni = immutable(builder.extraSni);
         httpHosts = immutable(builder.httpHosts);
         useJsonIps = builder.useJsonIps;
         useDnsIps = builder.useDnsIps;
@@ -116,8 +120,9 @@ public final class ProbeConfig {
     static ProbeConfig fromJson(JSONObject root) {
         Builder builder = new Builder();
         builder.sni = strings(root, "sni", DEFAULT_SNI);
+        builder.extraSni = strings(root, "extra_sni", DEFAULT_EXTRA_SNI);
         builder.httpHosts = strings(root, "http_hosts", DEFAULT_HTTP_HOSTS);
-        builder.order = strings(root, "order", DEFAULT_ORDER);
+        builder.order = normalizedOrder(strings(root, "order", DEFAULT_ORDER));
         builder.markers = strings(root, "markers", DEFAULT_MARKERS);
 
         JSONObject sources = root.optJSONObject("ip_sources");
@@ -147,6 +152,10 @@ public final class ProbeConfig {
 
     public List<String> sni() {
         return sni;
+    }
+
+    public List<String> extraSni() {
+        return extraSni;
     }
 
     public List<String> httpHosts() {
@@ -207,6 +216,7 @@ public final class ProbeConfig {
 
     public static final class Builder {
         private List<String> sni = DEFAULT_SNI;
+        private List<String> extraSni = DEFAULT_EXTRA_SNI;
         private List<String> httpHosts = DEFAULT_HTTP_HOSTS;
         private boolean useJsonIps = true;
         private boolean useDnsIps = true;
@@ -224,6 +234,11 @@ public final class ProbeConfig {
 
         public Builder sni(List<String> value) {
             sni = value;
+            return this;
+        }
+
+        public Builder extraSni(List<String> value) {
+            extraSni = value;
             return this;
         }
 
@@ -317,6 +332,16 @@ public final class ProbeConfig {
         }
         return unique.isEmpty() ? fallback
                 : Collections.unmodifiableList(new ArrayList<String>(unique));
+    }
+
+    private static List<String> normalizedOrder(List<String> order) {
+        List<String> result = new ArrayList<String>();
+        for (String value : order) {
+            if (!result.contains(value)) {
+                result.add(value);
+            }
+        }
+        return result.isEmpty() ? DEFAULT_ORDER : Collections.unmodifiableList(result);
     }
 
     private static int positive(JSONObject object, String key, int fallback) {

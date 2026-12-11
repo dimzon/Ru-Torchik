@@ -108,7 +108,7 @@ final class MirrorTrustManager implements X509TrustManager {
         return text.toLowerCase(Locale.US).contains(allowed.toLowerCase(Locale.US));
     }
 
-    private static X509TrustManager platformManager() {
+    static X509TrustManager platformManager() {
         try {
             TrustManagerFactory factory = TrustManagerFactory.getInstance(
                     TrustManagerFactory.getDefaultAlgorithm());

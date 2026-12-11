@@ -33,6 +33,7 @@ import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.request.transition.Transition;
 import com.github.dimzon.rutorushka.tv.R;
 import com.github.dimzon.rutorushka.tv.data.FavoritesStore;
+import com.github.dimzon.rutorushka.tv.data.HomeChannelsSettings;
 import com.github.dimzon.rutorushka.tv.data.RecentlyOpenedStore;
 import com.github.dimzon.rutorushka.tv.data.TorrentItem;
 import com.github.dimzon.rutorushka.tv.data.TorrentJsonCodec;
@@ -137,6 +138,13 @@ public final class HomeChannelsManager {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     removeRetiredChannels();
+                    if (!HomeChannelsSettings.isEnabled(appContext)) {
+                        clearPublishedRows();
+                        return;
+                    }
+                } else if (!HomeChannelsSettings.isEnabled(appContext)) {
+                    clearLegacyRecommendations();
+                    return;
                 }
                 List<HomeRow> rows = buildRows();
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -164,7 +172,8 @@ public final class HomeChannelsManager {
      * This is a no-op below API 26 or when the TV provider is unavailable.
      */
     public void syncWatchNext(TorrentItem item) {
-        if (item == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        if (item == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                || !HomeChannelsSettings.isEnabled(appContext)) {
             return;
         }
         try {
@@ -185,6 +194,92 @@ public final class HomeChannelsManager {
             executor.execute(() -> syncWatchNext(item));
         } catch (RuntimeException ignored) {
             // The manager is shutting down with its activity.
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private void clearPublishedRows() {
+        removeChannelRow(CHANNEL_RECENT);
+        removeChannelRow(CHANNEL_FAVORITES);
+        removeChannelRow(CHANNEL_HISTORY);
+        deleteOwnedWatchNextPrograms();
+        preferences.edit().remove(KEY_BROWSABLE_CHANNEL_ID).apply();
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private void removeChannelRow(String rowKey) {
+        long channelId = preferences.getLong(CHANNEL_ID_PREFIX + rowKey, -1);
+        if (channelId <= 0) {
+            preferences.edit()
+                    .remove(CHANNEL_ID_PREFIX + rowKey)
+                    .remove(PROGRAM_IDS_PREFIX + rowKey)
+                    .apply();
+            return;
+        }
+        try {
+            deleteAllChannelPrograms(channelId, rowKey);
+            contentResolver.delete(TvContractCompat.buildChannelUri(channelId), null, null);
+        } catch (SecurityException exception) {
+            Log.w(TAG, "Cannot remove home channel " + rowKey, exception);
+            return;
+        } catch (RuntimeException exception) {
+            Log.w(TAG, "Cannot remove home channel " + rowKey, exception);
+            return;
+        }
+        SharedPreferences.Editor editor = preferences.edit()
+                .remove(CHANNEL_ID_PREFIX + rowKey)
+                .remove(PROGRAM_IDS_PREFIX + rowKey);
+        if (preferences.getLong(KEY_BROWSABLE_CHANNEL_ID, -1) == channelId) {
+            editor.remove(KEY_BROWSABLE_CHANNEL_ID);
+        }
+        editor.apply();
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private void deleteOwnedWatchNextPrograms() {
+        List<Long> duplicateIds = new ArrayList<>();
+        Cursor cursor = null;
+        try {
+            cursor = contentResolver.query(
+                    TvContractCompat.WatchNextPrograms.CONTENT_URI,
+                    new String[]{
+                            BaseColumns._ID,
+                            TvContractCompat.BaseTvColumns.COLUMN_PACKAGE_NAME
+                    },
+                    null, null, null);
+            if (cursor != null) {
+                int idIndex = cursor.getColumnIndexOrThrow(BaseColumns._ID);
+                int packageIndex = cursor.getColumnIndex(
+                        TvContractCompat.BaseTvColumns.COLUMN_PACKAGE_NAME);
+                while (cursor.moveToNext()) {
+                    boolean owned = packageIndex < 0
+                            || appContext.getPackageName().equals(cursor.getString(packageIndex));
+                    if (owned) {
+                        duplicateIds.add(cursor.getLong(idIndex));
+                    }
+                }
+            }
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        for (long programId : duplicateIds) {
+            contentResolver.delete(TvContractCompat.buildWatchNextProgramUri(programId),
+                    null, null);
+        }
+    }
+
+    private void clearLegacyRecommendations() {
+        NotificationManager notificationManager =
+                (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+        legacyGeneration.incrementAndGet();
+        clearLegacyTargets();
+        if (notificationManager == null) {
+            return;
+        }
+        for (int index = 0; index < MAX_LEGACY_RECOMMENDATIONS; index++) {
+            notificationManager.cancel(LEGACY_NOTIFICATION_BASE + index);
         }
     }
 

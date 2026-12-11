@@ -15,6 +15,7 @@ public class NetworkSettingsTest {
         assertEquals(NetworkSettings.NetworkMode.OFF, config.mode);
         assertEquals("auto", config.preferredMirror);
         assertFalse(config.trustAllTls);
+        assertEquals("ads.x5.ru, 4pda.to", config.autoSni);
     }
 
     @Test

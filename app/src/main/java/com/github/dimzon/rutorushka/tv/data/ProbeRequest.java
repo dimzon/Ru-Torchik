@@ -8,11 +8,18 @@ public final class ProbeRequest {
     public final InetAddress address;
     public final String stage;
     public final int timeoutMs;
+    public final String sniHost;
 
     public ProbeRequest(String url, InetAddress address, String stage, int timeoutMs) {
+        this(url, address, stage, timeoutMs, null);
+    }
+
+    public ProbeRequest(String url, InetAddress address, String stage, int timeoutMs,
+                        String sniHost) {
         this.url = url;
         this.address = address;
         this.stage = stage;
         this.timeoutMs = timeoutMs;
+        this.sniHost = sniHost;
     }
 }

@@ -31,6 +31,8 @@
     <string name="behavior_title">Поведінка</string>
     <string name="settings_remember_section_title">Запам\'ятовувати останній розділ</string>
     <string name="settings_remember_section_summary">Під час запуску відкривати розділ, на якому ви зупинилися</string>
+    <string name="settings_home_recommendations_title">Рекомендації на головному екрані</string>
+    <string name="settings_home_recommendations_summary">Показувати нещодавно відкриті, вибране та історію перегляду як канали на головному екрані ТБ</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">Шрифт інтерфейсу</string>
     <string name="font_system">Системний</string>
@@ -49,10 +51,12 @@
     <string name="dns_custom">Власний DNS</string>
     <string name="custom_dns_primary">Основний DNS (IP)</string>
     <string name="custom_dns_secondary">Запасний DNS (IP)</string>
+    <string name="auto_sni_hint">Додаткові SNI (через кому або пробіл)</string>
     <string name="proxy_title">Проксі</string>
     <string name="proxy_off">Автоматичний обхід</string>
     <string name="proxy_type">Режим</string>
     <string name="proxy_http">Проксі HTTP(S)</string>
+    <string name="proxy_antizapret">Проксі АнтиЗапрет</string>
     <string name="proxy_socks">Проксі SOCKS</string>
     <string name="proxy_direct">Напряму</string>
     <string name="proxy_host">Хост або IP</string>

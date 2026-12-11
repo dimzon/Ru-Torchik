@@ -31,6 +31,8 @@
     <string name="behavior_title">Վարքագիծ</string>
     <string name="settings_remember_section_title">Հիշել վերջին բաժինը</string>
     <string name="settings_remember_section_summary">Մեկնարկելիս բացել այն բաժինը, որտեղ կանգ եք առել</string>
+    <string name="settings_home_recommendations_title">Առաջարկություններ գլխավոր էկրանին</string>
+    <string name="settings_home_recommendations_summary">Ցույց տալ վերջերս բացվածները, ընտրյալները և դիտման պատմությունը որպես ալիքներ TV-ի գլխավոր էկրանին</string>
     <string name="settings_version">Ռու-Տորչիկ · %1$s</string>
     <string name="font_type_title">Ինտերֆեյսի տառատեսակ</string>
     <string name="font_system">Համակարգային</string>
@@ -49,10 +51,12 @@
     <string name="dns_custom">Սեփական DNS</string>
     <string name="custom_dns_primary">Հիմնական DNS (IP)</string>
     <string name="custom_dns_secondary">Պահեստային DNS (IP)</string>
+    <string name="auto_sni_hint">Լրացուցիչ SNI (ստորակետով կամ բացատով)</string>
     <string name="proxy_title">Պրոքսի</string>
     <string name="proxy_off">Ավտոմատ շրջանցում</string>
     <string name="proxy_type">Ռեժիմ</string>
     <string name="proxy_http">Պրոքսի HTTP(S)</string>
+    <string name="proxy_antizapret">Անտիզապրետ պրոքսի</string>
     <string name="proxy_socks">Պրոքսի SOCKS</string>
     <string name="proxy_direct">Ուղիղ</string>
     <string name="proxy_host">Հոսթ կամ IP</string>

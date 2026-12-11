@@ -31,6 +31,8 @@
     <string name="behavior_title">ქცევა</string>
     <string name="settings_remember_section_title">ბოლო განყოფილების დამახსოვრება</string>
     <string name="settings_remember_section_summary">გაშვებისას გახსენით განყოფილება, სადაც შეჩერდით</string>
+    <string name="settings_home_recommendations_title">რეკომენდაციები მთავარ ეკრანზე</string>
+    <string name="settings_home_recommendations_summary">აჩვენეთ ბოლოს გახსნილები, რჩეულები და ნახვის ისტორია როგორც არხები TV-ის მთავარ ეკრანზე</string>
     <string name="settings_version">რუ-ტორჩიკი · %1$s</string>
     <string name="font_type_title">ინტერფეისის შრიფტი</string>
     <string name="font_system">სისტემური</string>
@@ -49,10 +51,12 @@
     <string name="dns_custom">საკუთარი DNS</string>
     <string name="custom_dns_primary">ძირითადი DNS (IP)</string>
     <string name="custom_dns_secondary">სათადარიგო DNS (IP)</string>
+    <string name="auto_sni_hint">დამატებითი SNI (მძიმით ან ინტერვალით)</string>
     <string name="proxy_title">პროქსი</string>
     <string name="proxy_off">ავტომატური გვერდის ავლა</string>
     <string name="proxy_type">რეჟიმი</string>
     <string name="proxy_http">პროქსი HTTP(S)</string>
+    <string name="proxy_antizapret">ანტიზაპრეტ პროქსი</string>
     <string name="proxy_socks">პროქსი SOCKS</string>
     <string name="proxy_direct">პირდაპირ</string>
     <string name="proxy_host">ჰოსტი ან IP</string>

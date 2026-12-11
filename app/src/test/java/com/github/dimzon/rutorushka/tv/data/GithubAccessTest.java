@@ -42,7 +42,6 @@ public class GithubAccessTest {
         assertEquals("ok", result.body);
         assertEquals(1, http.requests.size());
         assertNull(http.requests.get(0).address);
-        assertFalse(http.requests.get(0).kvn);
     }
 
     @Test
@@ -63,34 +62,34 @@ public class GithubAccessTest {
         assertEquals("pinned", result.body);
         assertEquals(2, http.requests.size());
         assertNotNull(http.requests.get(1).address);
-        assertFalse(http.requests.get(1).kvn);
     }
 
     @Test
-    public void pinnedFailureFallsBackToKvn() throws Exception {
+    public void pinnedFailureFallsBackToSni() throws Exception {
         InetAddress address = InetAddress.getByName("192.0.2.2");
         FakeHttp http = new FakeHttp(request -> {
-            if (request.kvn) {
-                return response(200, "kvn");
+            if (request.sniHost != null) {
+                return response(200, "sni");
             }
             throw new IOException("blocked");
         });
         GithubAccess access = access(http, host -> Collections.singletonList(address),
-                host -> Collections.emptyList(), false);
+                host -> Collections.emptyList(), false, true,
+                Collections.singletonList("a.test"));
 
         UpdateAccess.FetchResult result = access.fetch("https://api.github.com/x",
                 Collections.<String, String>emptyMap(), 1000);
 
-        assertEquals("kvn", result.body);
-        assertTrue(http.requests.get(2).kvn);
+        assertEquals("sni", result.body);
+        assertEquals("a.test", http.requests.get(2).sniHost);
     }
 
     @Test
-    public void directModePinFailureNeverFallsBackToKvn() throws Exception {
+    public void directModePinFailureNeverFallsBackToSni() throws Exception {
         InetAddress address = InetAddress.getByName("192.0.2.20");
         FakeHttp http = new FakeHttp(request -> {
-            if (request.kvn) {
-                return response(200, "kvn");
+            if (request.sniHost != null) {
+                return response(200, "sni");
             }
             throw new IOException("blocked");
         });
@@ -106,27 +105,26 @@ public class GithubAccessTest {
         }
 
         assertEquals(2, http.requests.size());
-        assertFalse(http.requests.get(0).kvn);
-        assertFalse(http.requests.get(1).kvn);
     }
 
     @Test
-    public void automaticModeStillUsesKvnAfterPinFailure() throws Exception {
+    public void automaticModeStillUsesSniAfterPinFailure() throws Exception {
         InetAddress address = InetAddress.getByName("192.0.2.21");
         FakeHttp http = new FakeHttp(request -> {
-            if (request.kvn) {
-                return response(200, "kvn");
+            if (request.sniHost != null) {
+                return response(200, "sni");
             }
             throw new IOException("blocked");
         });
         GithubAccess access = access(http, host -> Collections.singletonList(address),
-                host -> Collections.emptyList(), false, true);
+                host -> Collections.emptyList(), false, true,
+                Collections.singletonList("a.test"));
 
         UpdateAccess.FetchResult result = access.fetch("https://api.github.com/x",
                 Collections.<String, String>emptyMap(), 1000);
 
-        assertEquals("kvn", result.body);
-        assertTrue(http.requests.get(2).kvn);
+        assertEquals("sni", result.body);
+        assertEquals("a.test", http.requests.get(2).sniHost);
     }
 
     @Test
@@ -237,7 +235,7 @@ public class GithubAccessTest {
     @Test
     public void allRoutesFailWithTheLastIoException() {
         FakeHttp http = new FakeHttp(request -> {
-            throw new IOException("blocked " + (request.kvn ? "kvn" : "direct"));
+            throw new IOException("blocked " + (request.sniHost != null ? "sni" : "direct"));
         });
         GithubAccess access = access(http, host -> {
             try {
@@ -260,8 +258,15 @@ public class GithubAccessTest {
     }
 
     private static GithubAccess access(GithubHttp http, HostResolver resolver,
-                                       SeedSource seeds, boolean proxy, boolean kvn) {
-        return new GithubAccess(http, resolver, seeds, proxy, kvn, message -> {
+                                       SeedSource seeds, boolean proxy, boolean autoMode) {
+        return access(http, resolver, seeds, proxy, autoMode,
+                Collections.<String>emptyList());
+    }
+
+    private static GithubAccess access(GithubHttp http, HostResolver resolver,
+                                       SeedSource seeds, boolean proxy, boolean autoMode,
+                                       List<String> sniCandidates) {
+        return new GithubAccess(http, resolver, seeds, proxy, autoMode, sniCandidates, message -> {
         });
     }
 

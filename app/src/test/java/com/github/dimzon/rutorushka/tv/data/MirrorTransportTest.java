@@ -83,43 +83,6 @@ public class MirrorTransportTest {
     }
 
     @Test(timeout = TEST_TIMEOUT_MS)
-    public void kvnTunnelSendsClientHelloToThePinnedAddress() throws Exception {
-        InetAddress literal = loopback(1);
-        ConnectionEvents connects = new ConnectionEvents();
-        OkHttpClient client = client(connects, literal);
-        ExecutorService workers = workers();
-        try (ServerSocket unpinned = new ServerSocket(0, 1, literal);
-             ServerSocket pinned = new ServerSocket(unpinned.getLocalPort(), 1, loopback(2))) {
-            // A missing tunnel pin would still stay on loopback, but hit the other listener.
-            Request request = new Request.Builder()
-                    .url("https://" + literal.getHostAddress() + ":" + pinned.getLocalPort() + "/")
-                    .build();
-            MirrorProber.Choice route = new MirrorProber.Choice(request.url().toString(),
-                    pinned.getInetAddress(), MirrorProber.KVN_TLS, request.url().host());
-            RutorParser.SelectedSource source = new RutorParser.SelectedSource(
-                    client, route.baseUrl, route);
-            Call call = source.newCall(null, request, IO_TIMEOUT_MS);
-            Future<IOException> stopped = workers.submit(() ->
-                    assertThrows(IOException.class, () -> body(call)));
-            try (Socket peer = accept(pinned)) {
-                peer.setSoTimeout(IO_TIMEOUT_MS);
-                DataInputStream tls = new DataInputStream(peer.getInputStream());
-                assertEquals("TLS handshake record", 0x16, tls.readUnsignedByte());
-                assertEquals("TLS major version", 3, tls.readUnsignedByte());
-                tls.readUnsignedByte(); // Legacy record version minor byte.
-                assertTrue("Non-empty TLS record", tls.readUnsignedShort() > 0);
-                assertEquals("ClientHello handshake type", 0x01, tls.readUnsignedByte());
-            }
-            // The TCP stub deliberately closes without completing TLS.
-            await(stopped);
-        } finally {
-            workers.shutdownNow();
-            client.connectionPool().evictAll();
-        }
-        assertEquals(Collections.singletonList(Proxy.Type.HTTP), connects.proxyTypes);
-    }
-
-    @Test(timeout = TEST_TIMEOUT_MS)
     public void redirectToAnotherPortIsRejectedBeforeConnecting() throws Exception {
         ConnectionEvents connects = new ConnectionEvents();
         OkHttpClient client = client(connects, null);
@@ -166,8 +129,8 @@ public class MirrorTransportTest {
 
     private static Call directCall(OkHttpClient client, ServerSocket listener, String path) {
         Request request = new Request.Builder().url(httpUrl(listener, path)).build();
-        return NetworkClient.newMirrorCall(client, null, request, IO_TIMEOUT_MS,
-                listener.getInetAddress(), false);
+        return NetworkClient.newMirrorCall(client, request, IO_TIMEOUT_MS,
+                listener.getInetAddress(), null, null);
     }
 
     private static ExecutorService workers() {

@@ -31,6 +31,8 @@
     <string name="behavior_title">Мінез-құлық</string>
     <string name="settings_remember_section_title">Соңғы бөлімді есте сақтау</string>
     <string name="settings_remember_section_summary">Іске қосылғанда тоқтаған бөліміңізді ашу</string>
+    <string name="settings_home_recommendations_title">Басты экрандағы ұсыныстар</string>
+    <string name="settings_home_recommendations_summary">Жақында ашылғандарды, таңдаулыларды және көру тарихын TV басты экранында арналар ретінде көрсету</string>
     <string name="settings_version">Ру-Торчик · %1$s</string>
     <string name="font_type_title">Интерфейс қарпі</string>
     <string name="font_system">Жүйелік</string>
@@ -49,10 +51,12 @@
     <string name="dns_custom">Өз DNS</string>
     <string name="custom_dns_primary">Негізгі DNS (IP)</string>
     <string name="custom_dns_secondary">Қорға DNS (IP)</string>
+    <string name="auto_sni_hint">Қосымша SNI (үтір немесе бос орын арқылы)</string>
     <string name="proxy_title">Прокси</string>
     <string name="proxy_off">Автоматты айналып өту</string>
     <string name="proxy_type">Режим</string>
     <string name="proxy_http">Прокси HTTP(S)</string>
+    <string name="proxy_antizapret">Антизапрет проксиі</string>
     <string name="proxy_socks">Прокси SOCKS</string>
     <string name="proxy_direct">Тікелей</string>
     <string name="proxy_host">Хост немесе IP</string>
