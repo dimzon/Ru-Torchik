@@ -1844,7 +1844,7 @@ public final class MainFragment extends Fragment {
     }
 
     private void submitSearch() {
-        if (binding == null) {
+        if (binding == null || !isAdded()) {
             return;
         }
         String query = binding.searchInput.getEditor().getText().toString().trim();
@@ -1861,6 +1861,9 @@ public final class MainFragment extends Fragment {
     }
 
     private void launchVoiceSearch() {
+        if (!isAdded()) {
+            return;
+        }
         // The external recognizer activity owns its own microphone permission. Only request
         // RECORD_AUDIO for the in-process SpeechRecognizer path.
         if (!SpeechRecognizer.isRecognitionAvailable(requireContext())) {

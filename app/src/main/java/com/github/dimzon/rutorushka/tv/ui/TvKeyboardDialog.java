@@ -753,6 +753,12 @@ public final class TvKeyboardDialog extends AppCompatDialog {
     }
 
     private void refreshSuggestions() {
+        // Suggestions come from the owning fragment via a callback. When the dialog outlives
+        // that fragment (rotation, navigation in the same frame as show()), the provider must not
+        // be touched: it may dereference the fragment context and crash.
+        if (!isShowing() || getContext() == null) {
+            return;
+        }
         View focused = getCurrentFocus();
         boolean suggestionFocused = focused != null && suggestionViews.contains(focused);
         suggestionsContainer.removeAllViews();
