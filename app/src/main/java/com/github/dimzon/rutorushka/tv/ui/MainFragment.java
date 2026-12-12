@@ -1862,7 +1862,7 @@ public final class MainFragment extends Fragment {
     }
 
     private void launchVoiceSearch() {
-        if (!isAdded()) {
+        if (!isAdded() || !isResumed()) {
             return;
         }
         // The external recognizer activity owns its own microphone permission. Only request
@@ -1958,7 +1958,13 @@ public final class MainFragment extends Fragment {
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, interfaceLocale().toLanguageTag());
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-        recognizer.startListening(intent);
+        try {
+            recognizer.startListening(intent);
+        } catch (IllegalStateException | SecurityException exception) {
+            // Recognition service may be unavailable or start-restricted from background.
+            destroySpeechRecognizer();
+            showToast(R.string.voice_search_unavailable);
+        }
     }
 
     private void launchRecognizerIntent() {
@@ -1970,7 +1976,7 @@ public final class MainFragment extends Fragment {
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         try {
             voiceSearchLauncher.launch(intent);
-        } catch (ActivityNotFoundException exception) {
+        } catch (ActivityNotFoundException | IllegalStateException exception) {
             showToast(R.string.voice_search_unavailable);
         }
     }

@@ -1,1 +1,6 @@
-[]
+[
+  {
+    "signature": "14aabde3",
+    "reason": "Android 9 framework assist crash: reportAssistContextExtras tries to start the voice interaction service while the app is in background (no app frames, X3 ROM)"
+  }
+]
