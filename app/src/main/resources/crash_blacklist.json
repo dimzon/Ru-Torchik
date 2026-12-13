@@ -2,5 +2,13 @@
   {
     "signature": "14aabde3",
     "reason": "Android 9 framework assist crash: reportAssistContextExtras tries to start the voice interaction service while the app is in background (no app frames, X3 ROM)"
+  },
+  {
+    "signature": "ce6a48cd",
+    "reason": "Yandex recognition service refuses bindService in SpeechRecognizer.startListening after permission grant (0.1.9, UGOOS X4Q); caught with external-recognizer fallback"
+  },
+  {
+    "signature": "0829a39a",
+    "reason": "Yandex recognition service refuses bindService in SpeechRecognizer.startListening on click (0.1.9, UGOOS X4Q); caught with external-recognizer fallback"
   }
 ]

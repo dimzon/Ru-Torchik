@@ -1961,9 +1961,11 @@ public final class MainFragment extends Fragment {
         try {
             recognizer.startListening(intent);
         } catch (IllegalStateException | SecurityException exception) {
-            // Recognition service may be unavailable or start-restricted from background.
+            // Recognition service may be unavailable, start-restricted from background, or
+            // refuse bindService (e.g. Yandex on UGOOS X4Q). Fall back to the external
+            // recognizer activity, which owns its own permission and service binding.
             destroySpeechRecognizer();
-            showToast(R.string.voice_search_unavailable);
+            launchRecognizerIntent();
         }
     }
 
@@ -1976,7 +1978,7 @@ public final class MainFragment extends Fragment {
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         try {
             voiceSearchLauncher.launch(intent);
-        } catch (ActivityNotFoundException | IllegalStateException exception) {
+        } catch (ActivityNotFoundException | IllegalStateException | SecurityException exception) {
             showToast(R.string.voice_search_unavailable);
         }
     }
