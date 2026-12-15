@@ -113,7 +113,7 @@ public final class DetailsActivity extends FullscreenActivity {
         binding.tabDescription.setOnClickListener(v -> showDetailsSection(SECTION_DESCRIPTION));
         binding.tabRelated.setOnClickListener(v -> showDetailsSection(SECTION_RELATED));
         binding.tabComments.setOnClickListener(v -> showDetailsSection(SECTION_COMMENTS));
-        configureWatchButtonReading();
+        configureSectionScrollKeys();
         // ScrollView re-enables focusability in its own constructor, clobbering the XML
         // value; an invisible focused scroll swallowed D-pad navigation on the details card.
         binding.detailsScroll.setFocusable(false);
@@ -395,8 +395,13 @@ public final class DetailsActivity extends FullscreenActivity {
         return divider;
     }
 
-    private void configureWatchButtonReading() {
-        binding.watchButton.setOnKeyListener((v, keyCode, event) -> {
+    private void configureSectionScrollKeys() {
+        // The description/comments sections contain no focusable views and the
+        // ScrollView itself is not focusable, so D-pad up/down must scroll from
+        // whichever tab-row button currently holds focus (watch, favorite, or a
+        // tab). Related rows are focusable: there the event must fall through
+        // so focus moves to the rows and the ScrollView follows focus.
+        View.OnKeyListener listener = (v, keyCode, event) -> {
             if (keyCode != KeyEvent.KEYCODE_DPAD_UP && keyCode != KeyEvent.KEYCODE_DPAD_DOWN) {
                 return false;
             }
@@ -409,9 +414,17 @@ public final class DetailsActivity extends FullscreenActivity {
             if (event.getRepeatCount() > 0) {
                 return true;
             }
+            if (detailsSection == SECTION_RELATED) {
+                return false;
+            }
             return keyCode == KeyEvent.KEYCODE_DPAD_DOWN
                     ? scrollDescriptionDown() : scrollDescriptionUp();
-        });
+        };
+        binding.watchButton.setOnKeyListener(listener);
+        binding.favoriteButton.setOnKeyListener(listener);
+        binding.tabDescription.setOnKeyListener(listener);
+        binding.tabRelated.setOnKeyListener(listener);
+        binding.tabComments.setOnKeyListener(listener);
     }
 
     private boolean scrollDescriptionDown() {
