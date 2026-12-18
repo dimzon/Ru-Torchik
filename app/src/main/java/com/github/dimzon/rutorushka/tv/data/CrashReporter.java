@@ -34,6 +34,9 @@ public final class CrashReporter {
     private static final String ENDPOINT = rot13("uggcf://sbezfhozvg.pb/nwnk/44r36q25sp0o0n147876q92q6807267s");
     private static final String DIR = "crash";
     private static final String FILE = "last_crash.txt";
+    private static final String ATTEMPTS_FILE = FILE + ".attempts";
+    /** One report must not be retried forever: slow TV networks re-mailed a single report 5 times. */
+    private static final int MAX_SEND_ATTEMPTS = 3;
     private static final int MAX_REPORT_CHARS = 14_000;
     private static final int TIMEOUT_MS = 5_000;
 
@@ -50,6 +53,8 @@ public final class CrashReporter {
             try (FileOutputStream stream = new FileOutputStream(new File(dir, FILE))) {
                 stream.write(report.getBytes("UTF-8"));
             }
+            // A fresh report gets a fresh send budget (see MAX_SEND_ATTEMPTS).
+            attemptsFile(context).delete();
         } catch (Throwable exception) {
             Log.e(TAG, "save failed", exception);
         }
@@ -92,6 +97,7 @@ public final class CrashReporter {
     }
 
     private static boolean sendBlocking(Context context, String subject, String report) {
+        Response response = null;
         try {
             JSONObject json = new JSONObject();
             json.put("_subject", subject);
@@ -112,23 +118,37 @@ public final class CrashReporter {
                     .header("User-Agent", "Rutorushka/" + appVersion())
                     .build();
 
-            try (Response response = NetworkClient.getInstance(context).newCall(
-                    request, TIMEOUT_MS).execute()) {
-                int code = response.code();
-                ResponseBody responseBody = response.body();
-                String responseText = responseBody == null ? "" : responseBody.string();
+            response = NetworkClient.getInstance(context).newCall(request, TIMEOUT_MS).execute();
 
-                if (code == 200
-                        && "true".equals(new JSONObject(responseText).optString("success"))) {
-                    clearIfUnchanged(context, report);
-                    return true;
-                }
+            // execute() returned: the POST is fully out. FormSubmit delivers the mail even
+            // when reading its JSON reply times out on a slow TV network, so a failure past
+            // this point still counts as delivered (one report used to be mailed 5 times
+            // through such retries).
+            int code = response.code();
+            ResponseBody responseBody = response.body();
+            String responseText = responseBody == null ? "" : responseBody.string();
 
-                Log.e(TAG, "send failed: " + code + " " + responseText);
+            if (code == 200
+                    && "true".equals(new JSONObject(responseText).optString("success"))) {
+                clearIfUnchanged(context, report);
+                return true;
             }
+
+            Log.e(TAG, "send failed: " + code + " " + responseText);
         } catch (Throwable exception) {
             Log.e(TAG, "send failed", exception);
+
+            if (response != null) {
+                clearIfUnchanged(context, report);
+                return true;
+            }
+        } finally {
+            if (response != null) {
+                response.close();
+            }
         }
+
+        noteSendFailure(context);
         return false;
     }
 
@@ -248,6 +268,11 @@ public final class CrashReporter {
                 clear(context);
                 return null;
             }
+            if (sendAttempts(context) >= MAX_SEND_ATTEMPTS) {
+                Log.i(TAG, "crash upload dropped: too many send attempts");
+                clear(context);
+                return null;
+            }
             return report;
         } catch (Throwable exception) {
             Log.e(TAG, "read failed", exception);
@@ -277,6 +302,7 @@ public final class CrashReporter {
             String current = readFile(file);
             if (sentReport.equals(current)) {
                 file.delete();
+                attemptsFile(context).delete();
             }
         } catch (Throwable exception) {
             Log.e(TAG, "clear failed", exception);
@@ -285,5 +311,34 @@ public final class CrashReporter {
 
     private static void clear(Context context) {
         crashFile(context).delete();
+        attemptsFile(context).delete();
+    }
+
+    private static File attemptsFile(Context context) {
+        return new File(new File(context.getFilesDir(), DIR), ATTEMPTS_FILE);
+    }
+
+    private static int sendAttempts(Context context) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(attemptsFile(context)), "UTF-8"))) {
+            String line = reader.readLine();
+            return line == null ? 0 : Integer.parseInt(line.trim());
+        } catch (Throwable exception) {
+            return 0;
+        }
+    }
+
+    private static void noteSendFailure(Context context) {
+        try {
+            File file = attemptsFile(context);
+            if (!file.getParentFile().exists() && !file.getParentFile().mkdirs()) {
+                return;
+            }
+            try (FileOutputStream stream = new FileOutputStream(file)) {
+                stream.write(Integer.toString(sendAttempts(context) + 1).getBytes("UTF-8"));
+            }
+        } catch (Throwable exception) {
+            Log.e(TAG, "attempts write failed", exception);
+        }
     }
 }
