@@ -366,6 +366,11 @@ public final class MainFragment extends Fragment {
                 showMainPanels();
                 int problem = savedInstanceState.getInt(
                         STATE_PROBLEM, R.string.network_problem_no_mirror);
+                if (problem <= 0) {
+                    // onSaveInstanceState stores problemMessageRes, which is 0 while no
+                    // banner is up; Bundle.getInt uses the default only for a missing key.
+                    problem = R.string.network_problem_no_mirror;
+                }
                 ProblemBanner mode = "RUNTIME".equals(
                         savedInstanceState.getString(STATE_PROBLEM_MODE))
                         ? ProblemBanner.RUNTIME : ProblemBanner.GATE;
@@ -659,8 +664,12 @@ public final class MainFragment extends Fragment {
 
     private void showNetworkProblemBanner(int messageRes, ProblemBanner mode,
                                           boolean autoVisible) {
-        if (binding == null) {
+        if (binding == null || messageRes == 0) {
             return;
+        }
+        if (messageRes == 0) {
+            // A restored state can carry the "no banner" sentinel (0); setText(0) crashes.
+            messageRes = R.string.network_problem_no_mirror;
         }
         if (settingsVisible) {
             NetworkSettingsUi.showProblem(settingsBinding, messageRes);
